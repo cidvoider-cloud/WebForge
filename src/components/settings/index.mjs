@@ -6,10 +6,27 @@
 
 import { escapeHtml, safeStorageGet, safeStorageSet, STORAGE_KEYS } from '../../../js/modules/storage.mjs';
 import { estimateTokens } from '../../../js/modules/context-budget.mjs';
-import { performWebSearch } from '../../../js/modules/web-search.mjs';
-import { PROVIDER_GROUPS, PROVIDER_PROTOCOLS, resolveProviderEndpoint } from '../../../js/modules/providers.mjs';
+import { performWebSearch, SEARCH_PROVIDERS } from '../../../js/modules/web-search.mjs';
+import {
+  PROVIDER_GROUPS,
+  PROVIDER_PROTOCOLS,
+  SIMULATION_KEY,
+  SIMULATION_SCENARIOS,
+  isSimulationKey,
+  resolveProviderEndpoint,
+  isCloudPreviewOrigin,
+  isLocalOrPrivateUrl,
+} from '../../../js/modules/providers.mjs';
 import { renderProviderMark } from '../../../js/modules/kubai-icons.mjs';
 import { prefersReducedMotion } from '../../../js/modules/motion.mjs';
+import { THINKING_LEVELS, CONTEXT_BUDGET_MODES } from '../../../core/types.mjs';
+import {
+  THINKING_BUDGET_SPECS,
+  CONTEXT_BUDGET_PRESETS,
+  thinkingSliderIndexFromLevel,
+  thinkingLevelFromSliderIndex,
+  getReliabilityProfile,
+} from '../../../core/model-profiles.mjs';
 import {
   SETTINGS_NAV_GROUPS,
   SETTINGS_ROUTES,
@@ -151,7 +168,7 @@ export class SettingsController {
 
     if (providerId && this.studio.provider.getProviderConfig(providerId)) {
       this.selectedProviderId = providerId;
-    } else if (!this.studio.provider.getProviderConfig(this.selectedProviderId)) {
+    } else if (!wasOpen || !this.studio.provider.getProviderConfig(this.selectedProviderId)) {
       this.selectedProviderId = this.studio.provider.type || 'strata';
     }
 
@@ -209,6 +226,8 @@ export class SettingsController {
     if (!this.isOpen) return;
     this.isOpen = false;
     this.skillAddMenuOpen = false;
+    window.WebForgeEditorShell?.unmountDefaultModelsPage?.();
+    window.WebForgeEditorShell?.unmountModelProviderPage?.();
 
     if (pushHistory && typeof history !== 'undefined' && location.pathname.startsWith('/settings')) {
       try { history.pushState({}, '', '/'); } catch {}
@@ -369,6 +388,30 @@ export class SettingsController {
       this._bindBodyEvents();
     }
 
+    const contentInnerEl = this.container.querySelector('#stContentInner');
+    if (contentInnerEl) {
+      contentInnerEl.classList.toggle('st-content-wide', this.activePage === 'model-provider');
+    }
+
+    if (this.activePage === 'model-provider') {
+      const mpHost = this.container.querySelector('#stModelProviderRoot');
+      window.WebForgeEditorShell?.mountModelProviderPage?.(mpHost, this.studio, {
+        selectedProviderId: this.selectedProviderId,
+        onSelectProvider: (id) => {
+          this.selectedProviderId = id;
+        },
+      });
+    } else {
+      window.WebForgeEditorShell?.unmountModelProviderPage?.();
+    }
+
+    if (this.activePage === 'default-models') {
+      const dmHost = this.container.querySelector('#stDefaultModelsRoot');
+      window.WebForgeEditorShell?.mountDefaultModelsPage?.(dmHost, this.studio);
+    } else {
+      window.WebForgeEditorShell?.unmountDefaultModelsPage?.();
+    }
+
     this._lastPageId = this.activePage;
     this._lastHasListPane = hasListPane;
 
@@ -409,618 +452,16 @@ export class SettingsController {
   // ── PAGE 1: MODEL PROVIDER (MASTER-DETAIL) ──
 
   _renderModelProviderPage() {
-    const allProviders = this.studio.provider.getAllProviders();
-    const q = this.providerListSearch.trim().toLowerCase();
-    const visibleProviders = allProviders.filter((p) => {
-      if (this.providerListFilter === 'enabled' && !p.enabled) return false;
-      if (this.providerListFilter === 'local' && !p.isLocal) return false;
-      if (this.providerListFilter === 'cloud' && p.isLocal) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.id.toLowerCase().includes(q) ||
-        String(p.effectiveBaseUrl || '').toLowerCase().includes(q)
-      );
-    });
-
-    let active = allProviders.find((p) => p.id === this.selectedProviderId) || allProviders[0];
-    if (active) this.selectedProviderId = active.id;
-
-    // Group providers: Local Runtimes (Strata first) -> Global Cloud & Coding -> Gateways & Regional
-    const groupedBlocks = PROVIDER_GROUPS.map((grp) => {
-      const items = visibleProviders.filter((p) => (p.group || (p.isLocal ? 'local' : 'gateway')) === grp.id);
-      if (!items.length) return '';
-      return `
-        <div class="st-list-group">
-          <div class="st-list-group-label">${escapeHtml(grp.label)} <span class="st-list-group-count">${items.length}</span></div>
-          ${items
-            .map((p) =>
-              ListItem({
-                logoHtml: renderProviderMark(p, { size: 22 }),
-                label: p.name,
-                active: p.id === active?.id,
-                statusDot: Boolean(p.enabled),
-                dataAttrs: { 'data-st-provider': p.id },
-              })
-            )
-            .join('')}
-        </div>
-      `;
-    }).filter(Boolean);
-
-    const listItemsHtml = groupedBlocks.length
-      ? groupedBlocks.join('')
-      : `<div class="st-nav-empty">No matching providers</div>`;
-
-    const mobileSelectHtml = `
-      <select class="st-select" id="stProviderMobileSelect" aria-label="Select model provider">
-        ${PROVIDER_GROUPS.map((grp) => {
-          const items = allProviders.filter((p) => (p.group || (p.isLocal ? 'local' : 'gateway')) === grp.id);
-          if (!items.length) return '';
-          return `<optgroup label="${escapeHtml(grp.label)}">${items
-            .map(
-              (p) =>
-                `<option value="${escapeHtml(p.id)}" ${p.id === active?.id ? 'selected' : ''}>${escapeHtml(p.name)}${p.enabled ? ' (Enabled)' : ''}</option>`
-            )
-            .join('')}</optgroup>`;
-        }).join('')}
-      </select>
-      <button type="button" class="st-btn st-btn-secondary" data-st-toggle-add-provider aria-label="Add provider">
-        <i data-lucide="plus"></i>
-        <span>Add</span>
-      </button>
-    `;
-
-    const filterLabelMap = { all: 'All providers', enabled: 'Enabled only', local: 'Local runtimes', cloud: 'Cloud & gateways' };
-    const filterTitle = `Filter: ${filterLabelMap[this.providerListFilter] || 'All providers'} (click to cycle)`;
-
-    const listPaneHtml = ListPane({
-      id: 'stProviderListPane',
-      searchId: 'stProviderSearch',
-      searchPlaceholder: 'Search providers…',
-      searchValue: this.providerListSearch,
-      filterBtnHtml: `
-        <button
-          type="button"
-          class="st-icon-btn ${this.providerListFilter !== 'all' ? 'active' : ''}"
-          id="btnStProviderFilter"
-          title="${escapeHtml(filterTitle)}"
-          aria-label="${escapeHtml(filterTitle)}"
-          aria-pressed="${this.providerListFilter !== 'all' ? 'true' : 'false'}"
-        >
-          <i data-lucide="list-filter"></i>
-        </button>
-      `,
-      itemsHtml: listItemsHtml,
-      footerHtml: `
-        <button type="button" class="st-btn st-btn-secondary st-btn-full" data-st-toggle-add-provider>
-          <i data-lucide="plus"></i>
-          <span>Add provider</span>
-        </button>
-      `,
-      mobileDropdownHtml: mobileSelectHtml,
-    });
-
-    const addProviderPanel = this.showAddProviderForm
-      ? `
-        <div class="st-inline-panel st-panel-reveal" id="stAddProviderPanel">
-          <div class="st-inline-panel-head">
-            <span class="st-inline-panel-title">Add custom provider</span>
-            <button type="button" class="st-icon-btn" data-st-close-add-provider aria-label="Close add provider form" title="Close">
-              <i data-lucide="x"></i>
-            </button>
-          </div>
-          <div class="st-inline-form-grid">
-            <div class="st-field">
-              <label for="stNewProviderName">Provider name</label>
-              <input type="text" id="stNewProviderName" class="st-input" placeholder="e.g. Strata LAN, vLLM, Groq">
-            </div>
-            <div class="st-field">
-              <label for="stNewProviderProtocol">API protocol</label>
-              <select id="stNewProviderProtocol" class="st-select">
-                <option value="openai-chat">OpenAI Chat (/v1/chat/completions)</option>
-                <option value="anthropic-messages">Anthropic Messages (/v1/messages)</option>
-                <option value="openai-responses">OpenAI Responses (/v1/responses)</option>
-              </select>
-            </div>
-            <div class="st-field st-field-full">
-              <label for="stNewProviderUrl">API host</label>
-              <input type="url" id="stNewProviderUrl" class="st-input" placeholder="http://127.0.0.1:8080/v1 or https://api.example.com/v1">
-            </div>
-            <div class="st-field st-field-full">
-              <label for="stNewProviderKey">API key (optional for local)</label>
-              <input type="password" id="stNewProviderKey" class="st-input" placeholder="sk-...">
-            </div>
-          </div>
-          <div class="st-inline-panel-actions">
-            <button type="button" class="st-btn st-btn-ghost" data-st-close-add-provider>Cancel</button>
-            <button type="button" class="st-btn st-btn-primary" id="btnStCreateProvider">Add provider</button>
-          </div>
-        </div>
-      `
-      : '';
-
-    const activeProtocol = active?.protocol || 'openai-chat';
-    const resolvedChatUrl = active
-      ? resolveProviderEndpoint(active.effectiveBaseUrl || active.defaultBaseUrl, activeProtocol, 'chat', active.chatEndpoint)
-      : '';
-    const resolvedModelsUrl = active
-      ? resolveProviderEndpoint(active.effectiveBaseUrl || active.defaultBaseUrl, activeProtocol, 'models', active.modelsEndpoint)
-      : '';
-
-    const gearPanel = this.showProviderGearPanel && active
-      ? `
-        <div class="st-inline-panel st-panel-reveal" id="stProviderGearPanel">
-          <div class="st-inline-panel-head">
-            <span class="st-inline-panel-title">${escapeHtml(active.name)} settings</span>
-            <button type="button" class="st-icon-btn" data-st-toggle-provider-gear aria-label="Close provider settings" title="Close">
-              <i data-lucide="x"></i>
-            </button>
-          </div>
-          <div class="st-inline-form-grid">
-            ${
-              active.custom
-                ? `<div class="st-field st-field-full">
-                    <label for="stEditProviderName">Display name</label>
-                    <input type="text" id="stEditProviderName" class="st-input" value="${escapeHtml(active.name)}">
-                  </div>`
-                : ''
-            }
-            <div class="st-field st-field-full">
-              <label for="stProviderProxyMode">Browser CORS relay</label>
-              <select id="stProviderProxyMode" class="st-select">
-                <option value="auto" ${(active.useProxy || 'auto') === 'auto' ? 'selected' : ''}>Auto fallback via local server (Recommended)</option>
-                <option value="always" ${active.useProxy === 'always' ? 'selected' : ''}>Always relay via local server (/api/provider-proxy)</option>
-                <option value="direct" ${active.useProxy === 'direct' ? 'selected' : ''}>Direct browser fetch only</option>
-              </select>
-            </div>
-            <div class="st-field st-field-full">
-              <label>Resolved endpoints</label>
-              <div class="st-skill-source">GET ${escapeHtml(resolvedModelsUrl || '—')} · POST ${escapeHtml(resolvedChatUrl || '—')}</div>
-            </div>
-          </div>
-          ${
-            active.custom
-              ? `<div class="st-inline-panel-actions">
-                  <button type="button" class="st-btn st-btn-danger-ghost" id="btnStDeleteProvider">Delete provider</button>
-                </div>`
-              : ''
-          }
-        </div>
-      `
-      : '';
-
-    // Check status ONLY shown after a check has been run
-    let checkStatusHtml = '';
-    if (active?.lastCheck) {
-      if (active.lastCheck.ok) {
-        const msPart = active.lastCheck.latencyMs ? ` · ${active.lastCheck.latencyMs} ms` : '';
-        checkStatusHtml = `<span class="st-check-status ok">Connected${escapeHtml(msPart)}</span>`;
-      } else {
-        checkStatusHtml = `<span class="st-check-status err">Failed: ${escapeHtml(active.lastCheck.error || 'Unable to reach host')}</span>`;
-      }
-    }
-
-    const isChecking = this.checkingProviderId === active?.id;
-    const isSyncing = this.syncingProviderId === active?.id;
-
-    const apiKeyDesc = active?.apiKeyUrl
-      ? `Stored locally in your browser.`
-      : active?.isLocal
-        ? 'Optional for local servers unless authentication is enabled.'
-        : 'Bearer token sent with requests to this host.';
-
-    const supportedProtos = active?.supportedProtocols || [activeProtocol];
-    const protocolRowHtml = active && supportedProtos.length > 1
-      ? SettingsRow({
-          icon: 'git-branch',
-          label: 'API protocol',
-          description: PROVIDER_PROTOCOLS[activeProtocol]?.description || 'Select wire protocol for this endpoint.',
-          controlHtml: `
-            <div class="st-segmented" role="group" aria-label="API protocol">
-              ${supportedProtos
-                .map((pid) => {
-                  const pmeta = PROVIDER_PROTOCOLS[pid];
-                  if (!pmeta) return '';
-                  const isAct = pid === activeProtocol;
-                  return `<button type="button" class="st-seg-btn ${isAct ? 'active' : ''}" data-st-protocol="${escapeHtml(pid)}" aria-pressed="${isAct ? 'true' : 'false'}">${escapeHtml(pmeta.label)}</button>`;
-                })
-                .join('')}
-            </div>
-          `,
-        })
-      : '';
-
-    const endpointPresetsHtml = active?.endpointPresets?.length
-      ? `<div class="st-endpoint-presets">
-          ${active.endpointPresets
-            .map(
-              (ep) => `<button type="button" class="st-preset-link" data-st-endpoint-preset="${escapeHtml(ep.url)}">${escapeHtml(ep.label)}</button>`
-            )
-            .join('<span class="st-preset-sep" aria-hidden="true">·</span>')}
-        </div>`
-      : '';
-
-    const connectionRows = active
-      ? [
-          protocolRowHtml,
-          SettingsRow({
-            icon: 'key-round',
-            label: 'API key',
-            description: apiKeyDesc,
-            labelFor: 'stProviderApiKey',
-            controlHtml: `
-              <div class="st-inline-stack">
-                <div class="st-inline-controls">
-                  ${SecretInput({
-                    id: 'stProviderApiKey',
-                    value: active.apiKey || '',
-                    placeholder: active.placeholder || 'sk-...',
-                    ariaLabel: `${active.name} API key`,
-                  })}
-                  <button type="button" class="st-btn st-btn-secondary" id="btnStCheckProvider" ${isChecking ? 'disabled' : ''}>
-                    ${isChecking ? 'Checking…' : 'Check'}
-                  </button>
-                </div>
-                ${
-                  active.apiKeyUrl || active.docsUrl || checkStatusHtml
-                    ? `<div class="st-control-subrow">
-                        ${
-                          active.apiKeyUrl
-                            ? `<a class="st-text-link" href="${escapeHtml(active.apiKeyUrl)}" target="_blank" rel="noopener noreferrer">Get API key</a>`
-                            : active.docsUrl
-                              ? `<a class="st-text-link" href="${escapeHtml(active.docsUrl)}" target="_blank" rel="noopener noreferrer">Provider docs</a>`
-                              : '<span></span>'
-                        }
-                        ${checkStatusHtml}
-                      </div>`
-                    : ''
-                }
-              </div>
-            `,
-          }),
-          SettingsRow({
-            icon: 'globe',
-            label: 'API host',
-            description: resolvedChatUrl ? `POST ${resolvedChatUrl}` : (active.defaultBaseUrl ? `Default: ${active.defaultBaseUrl}` : 'OpenAI-compatible base URL'),
-            labelFor: 'stProviderBaseUrl',
-            controlHtml: `
-              <div class="st-inline-stack">
-                <input
-                  type="url"
-                  id="stProviderBaseUrl"
-                  class="st-input st-control-wide"
-                  value="${escapeHtml(active.baseUrl || '')}"
-                  placeholder="${escapeHtml(active.defaultBaseUrl || 'https://api.example.com/v1')}"
-                  aria-label="${escapeHtml(active.name)} API host"
-                >
-                ${endpointPresetsHtml}
-              </div>
-            `,
-            extraIconBtnHtml: `
-              <button
-                type="button"
-                class="st-icon-btn"
-                id="btnStResetHost"
-                title="Reset API host to default"
-                aria-label="Reset API host to default"
-              >
-                <i data-lucide="rotate-ccw"></i>
-              </button>
-            `,
-          }),
-        ].filter(Boolean).join('')
-      : '';
-
-    const connectionCard = SettingsCard({
-      title: active ? active.name : 'Provider',
-      description: active?.hint || '',
-      headerRightHtml: active
-        ? `
-          <div class="st-provider-head-left">
-            <button
-              type="button"
-              class="st-icon-btn ${this.showProviderGearPanel ? 'active' : ''}"
-              data-st-toggle-provider-gear
-              title="Provider settings & proxy"
-              aria-label="Provider settings"
-            >
-              <i data-lucide="settings"></i>
-            </button>
-            ${Switch({
-              id: 'stProviderEnableSwitch',
-              checked: Boolean(active.enabled),
-              ariaLabel: `Enable ${active.name}`,
-            })}
-          </div>
-        `
-        : '',
-      rowsHtml: connectionRows,
-      bodyHtml: gearPanel,
-    });
-
-    // Models Card
-    const models = active?.models || [];
-    const grouped = groupModelsByFamily(models, { query: this.modelSearch, filter: this.modelFilter });
-    const filterCycleLabel = { all: 'All', free: 'Free', vision: 'Vision', reasoning: 'Reasoning' }[this.modelFilter] || 'All';
-
-    const addModelPanel = this.showAddModelForm
-      ? `
-        <div class="st-inline-panel st-panel-reveal" id="stAddModelPanel">
-          <div class="st-inline-panel-head">
-            <span class="st-inline-panel-title">Add model manually</span>
-            <button type="button" class="st-icon-btn" data-st-close-add-model aria-label="Close add model form" title="Close">
-              <i data-lucide="x"></i>
-            </button>
-          </div>
-          <div class="st-inline-form-grid">
-            <div class="st-field">
-              <label for="stManualModelId">Model ID</label>
-              <input type="text" id="stManualModelId" class="st-input" placeholder="e.g. qwen3-coder-30b or claude-sonnet-4-5">
-            </div>
-            <div class="st-field">
-              <label for="stManualModelName">Display name</label>
-              <input type="text" id="stManualModelName" class="st-input" placeholder="Qwen3 Coder 30B">
-            </div>
-            <div class="st-field">
-              <label for="stManualModelCtx">Context window</label>
-              <input type="number" id="stManualModelCtx" class="st-input st-number-input" value="32768" min="2048" step="1024">
-            </div>
-          </div>
-          <div class="st-inline-panel-actions">
-            <button type="button" class="st-btn st-btn-ghost" data-st-close-add-model>Cancel</button>
-            <button type="button" class="st-btn st-btn-primary" id="btnStSaveManualModel">Add model</button>
-          </div>
-        </div>
-      `
-      : '';
-
-    let modelsBodyHtml = '';
-    if (!models.length) {
-      modelsBodyHtml = EmptyState({
-        kubaiIcon: 'empty-models',
-        title: 'No models yet',
-        description: `Sync models from ${active?.name || 'this provider'} or add a model ID manually.`,
-        actionHtml: `
-          <button type="button" class="st-btn st-btn-primary" data-st-sync-models ${isSyncing ? 'disabled' : ''}>
-            <i data-lucide="refresh-cw"></i>
-            <span>${isSyncing ? 'Syncing…' : 'Sync models'}</span>
-          </button>
-        `,
-      });
-    } else if (!grouped.length) {
-      modelsBodyHtml = EmptyState({
-        kubaiIcon: 'empty-search',
-        title: 'No matching models',
-        description: 'Try clearing the search query or capability filter.',
-      });
-    } else {
-      modelsBodyHtml = grouped
-        .map((fam) => {
-          const collapsed = this.collapsedFamilies.has(fam.key);
-          const rows = fam.models
-            .map((m) => {
-              const caps = m.capabilities || {};
-              const isEditing = this.editingModelId === m.id;
-              return `
-                <div class="st-model-row" data-st-model-id="${escapeHtml(m.id)}">
-                  <div class="st-model-row-left">
-                    <span class="st-list-logo" aria-hidden="true">${escapeHtml(fam.label.slice(0, 2).toUpperCase())}</span>
-                    <div class="st-list-item-copy">
-                      <span class="st-model-row-name truncate">${escapeHtml(m.name)}</span>
-                      <span class="st-model-row-id truncate">${escapeHtml(m.id)}</span>
-                    </div>
-                  </div>
-                  <div class="st-model-row-meta">
-                    <span class="st-cap-icons">
-                      ${caps.vision ? `<span class="st-cap-icon" title="Vision (image inputs)" aria-label="Vision"><i data-lucide="eye"></i></span>` : ''}
-                      ${caps.reasoning ? `<span class="st-cap-icon" title="Reasoning / thinking" aria-label="Reasoning"><i data-lucide="brain"></i></span>` : ''}
-                      ${caps.tools ? `<span class="st-cap-icon" title="Tool calling" aria-label="Tools"><i data-lucide="wrench"></i></span>` : ''}
-                    </span>
-                    <button type="button" class="st-icon-btn ${isEditing ? 'active' : ''}" data-st-edit-model="${escapeHtml(m.id)}" title="Model settings" aria-label="Edit ${escapeHtml(m.name)} settings">
-                      <i data-lucide="settings"></i>
-                    </button>
-                    <button type="button" class="st-icon-btn st-icon-btn-danger" data-st-remove-model="${escapeHtml(m.id)}" title="Remove model" aria-label="Remove ${escapeHtml(m.name)}">
-                      <i data-lucide="trash-2"></i>
-                    </button>
-                  </div>
-                </div>
-                ${
-                  isEditing
-                    ? `<div class="st-inline-panel">
-                        <div class="st-inline-form-grid">
-                          <div class="st-field">
-                            <label for="stEditModelName">Display name</label>
-                            <input type="text" id="stEditModelName" class="st-input" value="${escapeHtml(m.name)}">
-                          </div>
-                          <div class="st-field">
-                            <label for="stEditModelCtx">Context window</label>
-                            <input type="number" id="stEditModelCtx" class="st-input st-number-input" value="${escapeHtml(m.contextLength || 32768)}" min="2048" step="1024">
-                          </div>
-                        </div>
-                      </div>`
-                    : ''
-                }
-              `;
-            })
-            .join('');
-
-          return `
-            <div class="st-model-family" data-st-family="${escapeHtml(fam.key)}" data-collapsed="${collapsed ? 'true' : 'false'}">
-              <button type="button" class="st-family-toggle" data-st-toggle-family="${escapeHtml(fam.key)}" aria-expanded="${collapsed ? 'false' : 'true'}">
-                <i data-lucide="chevron-down"></i>
-                <span>${escapeHtml(fam.label)}</span>
-                <span class="st-family-count">${fam.models.length}</span>
-              </button>
-              <div class="st-family-rows">${rows}</div>
-            </div>
-          `;
-        })
-        .join('');
-    }
-
-    const modelsCard = SettingsCard({
-      title: 'Models',
-      description: models.length ? `${models.length} synced` : '',
-      headerRightHtml: `
-        <div class="st-models-toolbar">
-          <button type="button" class="st-icon-btn ${this.modelSearchOpen ? 'active' : ''}" id="btnStModelSearchToggle" title="Search models" aria-label="Search models">
-            <i data-lucide="search"></i>
-          </button>
-          <button type="button" class="st-icon-btn ${this.modelFilter !== 'all' ? 'active' : ''}" id="btnStModelFilterCycle" title="Filter models (${filterCycleLabel})" aria-label="Filter models: ${filterCycleLabel}">
-            <i data-lucide="list-filter"></i>
-          </button>
-          ${
-            models.length
-              ? `<button type="button" class="st-btn st-btn-secondary" data-st-sync-models ${isSyncing ? 'disabled' : ''}>
-                  <i data-lucide="refresh-cw"></i>
-                  <span>${isSyncing ? 'Syncing…' : 'Sync models'}</span>
-                </button>`
-              : ''
-          }
-          <button type="button" class="st-icon-btn ${this.showAddModelForm ? 'active' : ''}" id="btnStToggleAddModel" title="Add model manually" aria-label="Add model manually">
-            <i data-lucide="plus"></i>
-          </button>
-        </div>
-      `,
-      bodyHtml: `
-        <div class="st-models-search-bar" ${this.modelSearchOpen || this.modelFilter !== 'all' ? '' : 'hidden'}>
-          <div class="st-search-wrap st-list-search-wrap">
-            <i data-lucide="search" aria-hidden="true"></i>
-            <input type="search" id="stModelSearchInput" class="st-input st-search-input" placeholder="Filter models by name or ID…" value="${escapeHtml(this.modelSearch)}" autocomplete="off" aria-label="Filter models">
-          </div>
-          <select id="stModelFilterSelect" class="st-select" aria-label="Filter by capability">
-            <option value="all" ${this.modelFilter === 'all' ? 'selected' : ''}>All</option>
-            <option value="free" ${this.modelFilter === 'free' ? 'selected' : ''}>Free</option>
-            <option value="vision" ${this.modelFilter === 'vision' ? 'selected' : ''}>Vision</option>
-            <option value="reasoning" ${this.modelFilter === 'reasoning' ? 'selected' : ''}>Reasoning</option>
-          </select>
-        </div>
-        ${addModelPanel}
-        ${modelsBodyHtml}
-      `,
-    });
-
-    const contentHtml = SettingsPage({
-      title: 'Model provider',
-      subtitle: 'Connect cloud or local OpenAI-compatible providers and manage synced models.',
-      bodyHtml: `${addProviderPanel}${connectionCard}${modelsCard}`,
-    });
-
-    return { listPaneHtml, contentHtml };
+    return {
+      listPaneHtml: '',
+      contentHtml: '<div class="st-page"><div id="stModelProviderRoot" class="wf-kokonut-root"></div></div>',
+    };
   }
 
   // ── PAGE 2: DEFAULT MODELS ──
 
   _renderDefaultModelsPage() {
-    const models = this.studio.provider.getAllAvailableModels();
-    const roles = this.studio.provider.roleModels || {};
-    const buildVal = roles.build || this.studio.provider.model || '';
-    const visionModels = models.filter((m) => m.capabilities?.vision);
-
-    const modelsCard = SettingsCard({
-      title: 'Models',
-      rowsHtml: [
-        SettingsRow({
-          icon: 'code-2',
-          label: 'Build model',
-          description: 'Primary model used for code generation and edits.',
-          labelFor: 'stRoleBuild',
-          controlHtml: ModelSelect({
-            id: 'stRoleBuild',
-            value: buildVal,
-            models,
-            placeholder: models.length ? 'Select build model…' : 'Sync a provider first',
-            ariaLabel: 'Build model',
-            dataAttrs: { 'data-st-role-model': 'build' },
-          }),
-        }),
-        SettingsRow({
-          icon: 'zap',
-          label: 'Quick model',
-          description: 'Fast model for project naming, summaries, and prompt enhancements.',
-          labelFor: 'stRoleQuick',
-          controlHtml: ModelSelect({
-            id: 'stRoleQuick',
-            value: roles.quick || '',
-            models,
-            placeholder: 'Follow Build model',
-            ariaLabel: 'Quick model',
-            dataAttrs: { 'data-st-role-model': 'quick' },
-          }),
-        }),
-        SettingsRow({
-          icon: 'clipboard-list',
-          label: 'Planning model',
-          description: 'Model used to architect editable plans in Plan mode.',
-          labelFor: 'stRolePlanning',
-          controlHtml: ModelSelect({
-            id: 'stRolePlanning',
-            value: roles.planning || '',
-            models,
-            placeholder: 'Follow Build model',
-            ariaLabel: 'Planning model',
-            dataAttrs: { 'data-st-role-model': 'planning' },
-          }),
-        }),
-        SettingsRow({
-          icon: 'eye',
-          label: 'Vision model',
-          description: 'Multimodal model for analyzing attached screenshots and mockups.',
-          labelFor: 'stRoleVision',
-          controlHtml: ModelSelect({
-            id: 'stRoleVision',
-            value: roles.vision || '',
-            models: visionModels.length ? visionModels : models,
-            placeholder: 'Follow Build model',
-            ariaLabel: 'Vision model',
-            dataAttrs: { 'data-st-role-model': 'vision' },
-          }),
-        }),
-      ].join(''),
-    });
-
-    const p = this.studio.provider;
-    const generationCard = SettingsCard({
-      title: 'Generation',
-      rowsHtml: [
-        SettingsRow({
-          icon: 'thermometer',
-          label: 'Temperature',
-          tooltip: 'Lower values produce more deterministic code; higher values increase variation.',
-          description: 'Sampling randomness between 0.0 and 2.0.',
-          labelFor: 'stGenTemp',
-          controlHtml: `<input type="number" id="stGenTemp" class="st-input st-number-input" min="0" max="2" step="0.1" value="${escapeHtml(p.temperature ?? 0.7)}">`,
-        }),
-        SettingsRow({
-          icon: 'sliders-horizontal',
-          label: 'Top-P',
-          description: 'Nucleus sampling probability cutoff between 0.0 and 1.0.',
-          labelFor: 'stGenTopP',
-          controlHtml: `<input type="number" id="stGenTopP" class="st-input st-number-input" min="0" max="1" step="0.05" value="${escapeHtml(p.topP ?? 0.95)}">`,
-        }),
-        SettingsRow({
-          icon: 'arrow-up-right',
-          label: 'Max output tokens',
-          description: 'Upper token budget per generated response.',
-          labelFor: 'stGenMaxTokens',
-          controlHtml: `<input type="number" id="stGenMaxTokens" class="st-input st-number-input" min="1024" max="128000" step="1024" value="${escapeHtml(p.maxTokens || 16384)}">`,
-        }),
-        SettingsRow({
-          icon: 'maximize-2',
-          label: 'Context window',
-          description: 'Total context limit used by the token usage ring.',
-          labelFor: 'stGenContextWindow',
-          controlHtml: `<input type="number" id="stGenContextWindow" class="st-input st-number-input" min="2048" max="1048576" step="1024" value="${escapeHtml(p.contextWindow || 32768)}">`,
-        }),
-      ].join(''),
-    });
-
-    return SettingsPage({
-      title: 'Default models',
-      subtitle: 'Assign models by task and tune generation parameters.',
-      bodyHtml: `${modelsCard}${generationCard}`,
-    });
+    return '<div class="st-page"><div id="stDefaultModelsRoot" class="wf-kokonut-root"></div></div>';
   }
 
   // ── PAGE 3: LOCAL MODELS (STRATA, LM STUDIO, OLLAMA, UNSLOTH STUDIO & MORE) ──
@@ -1087,12 +528,16 @@ export class SettingsController {
 
   _renderAgentPage() {
     const prefs = this.studio.agentPrefs || {};
+    const activeProviderId = prefs.searchProvider || 'free';
+    const activeProvider = SEARCH_PROVIDERS.find((p) => p.id === activeProviderId) || SEARCH_PROVIDERS[0];
+
     const searchResultHtml = this.webSearchResult
       ? `<div class="st-search-result-box" id="stWebSearchResult">
           <div class="st-row-title-line">
             <span class="st-row-label">${escapeHtml(this.webSearchResult.summary)}</span>
           </div>
           ${(this.webSearchResult.items || [])
+            .filter((r) => /^https?:\/\//i.test(String(r.url || '')))
             .map(
               (r) =>
                 `<div><a class="st-text-link" href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.title)}</a></div>`
@@ -1101,13 +546,82 @@ export class SettingsController {
         </div>`
       : '';
 
-    const card = SettingsCard({
-      title: 'Capabilities',
+    const providerSelectHtml = `
+      <select class="st-select" id="stSearchProvider" aria-label="Web search provider">
+        ${SEARCH_PROVIDERS.map(
+          (p) => `<option value="${escapeHtml(p.id)}" ${p.id === activeProviderId ? 'selected' : ''}>${escapeHtml(p.label)}</option>`
+        ).join('')}
+      </select>
+    `;
+
+    const searchRows = [
+      SettingsRow({
+        icon: 'globe',
+        label: 'Smart Web Search',
+        description: 'Off by default. When enabled, searches the live web only when your prompt needs current facts, docs, or brand info — or anytime you start with /search.',
+        controlHtml: `
+          <div class="st-inline-controls">
+            <button type="button" class="st-btn st-btn-ghost" id="btnStTestWebSearch" ${this.webSearchTesting ? 'disabled' : ''}>
+              ${this.webSearchTesting ? 'Testing…' : 'Test search'}
+            </button>
+            ${Switch({
+              id: 'stToggleWebSearch',
+              checked: Boolean(prefs.webSearch),
+              ariaLabel: 'Smart Web Search',
+            })}
+          </div>
+        `,
+      }),
+      SettingsRow({
+        icon: 'search',
+        label: 'Search provider',
+        description: activeProvider.description,
+        controlHtml: providerSelectHtml,
+        labelFor: 'stSearchProvider',
+      }),
+    ];
+
+    if (activeProvider.requiresKey) {
+      searchRows.push(
+        SettingsRow({
+          icon: 'key-round',
+          label: `${activeProvider.label} key`,
+          description: 'Stored locally in your browser and sent only via the server search route (never in URLs).',
+          controlHtml: SecretInput({
+            id: 'stSearchApiKey',
+            value: String(prefs.searchApiKey || ''),
+            placeholder: activeProvider.placeholder || 'API key…',
+            ariaLabel: `${activeProvider.label} API key`,
+          }),
+          labelFor: 'stSearchApiKey',
+        })
+      );
+    }
+
+    const searchCard = SettingsCard({
+      title: 'Web search',
+      description: 'Real multi-engine web search (Bing, Brave, DuckDuckGo, SearXNG) with optional API key upgrade.',
+      rowsHtml: searchRows.join(''),
+      bodyHtml: searchResultHtml,
+    });
+
+    const orchestrationCard = SettingsCard({
+      title: 'Build pipeline & recovery',
       rowsHtml: [
         SettingsRow({
+          icon: 'layers',
+          label: 'Pipeline v2 (Offline Gate & Slot Assembly)',
+          description: 'Enables stack-agnostic offline esbuild validation, 4-level bounded repair, deterministic QA gates, and atomic last-green checkpoints.',
+          controlHtml: Switch({
+            id: 'stTogglePipelineV2',
+            checked: Boolean(prefs.pipelineV2),
+            ariaLabel: 'Pipeline v2',
+          }),
+        }),
+        SettingsRow({
           icon: 'git-fork',
-          label: 'Parallel sub-agents',
-          description: 'Run design, section, and app agents in parallel with automatic sequential fallback.',
+          label: 'Parallel sub-agents (opt-in)',
+          description: 'Off by default. Sequential execution is enforced on low and medium reliability profiles; parallel requires high tier + written file contract.',
           controlHtml: Switch({
             id: 'stToggleSubAgents',
             checked: Boolean(prefs.subAgents),
@@ -1115,30 +629,18 @@ export class SettingsController {
           }),
         }),
         SettingsRow({
-          icon: 'globe',
-          label: 'Web search without API key',
-          description: 'Ground builds with live DuckDuckGo and Wikipedia results without configuring keys.',
-          controlHtml: `
-            <div class="st-inline-controls">
-              <button type="button" class="st-btn st-btn-ghost" id="btnStTestWebSearch" ${this.webSearchTesting ? 'disabled' : ''}>
-                ${this.webSearchTesting ? 'Testing…' : 'Test search'}
-              </button>
-              ${Switch({
-                id: 'stToggleWebSearch',
-                checked: Boolean(prefs.webSearch),
-                ariaLabel: 'Web search without API key',
-              })}
-            </div>
-          `,
+          icon: 'shield-check',
+          label: 'Auto-fix circuit breaker',
+          description: 'Automatic compile/runtime recovery caps at 2 retries per prompt, then pauses and surfaces a manual Fix button so builds never get stuck looping.',
+          controlHtml: `<span class="st-row-desc" style="font-weight:600">Max 2 auto-tries</span>`,
         }),
       ].join(''),
-      bodyHtml: searchResultHtml,
     });
 
     return SettingsPage({
       title: 'Agent',
-      subtitle: 'Control multi-agent orchestration and live web grounding.',
-      bodyHtml: card,
+      subtitle: 'Control live web search, single-agent vs. sub-agent builds, and error recovery.',
+      bodyHtml: `${searchCard}${orchestrationCard}`,
     });
   }
 
@@ -1203,23 +705,29 @@ export class SettingsController {
       mobileDropdownHtml,
     });
 
-    // Header "Add skill" menu (From GitHub / Custom)
+    // Header actions ("Disable all" when any skills are active + "Add skill" menu)
+    const disableAllBtnHtml = activeCount > 0
+      ? `<button type="button" class="st-btn st-btn-ghost" id="btnStDisableAllSkills">Disable all</button>`
+      : '';
     const addSkillMenuHtml = `
-      <div class="st-menu-wrap" id="stAddSkillMenuWrap">
-        <button type="button" class="st-btn st-btn-primary" id="btnStAddSkillMenu" aria-haspopup="true" aria-expanded="${this.skillAddMenuOpen ? 'true' : 'false'}">
-          <i data-lucide="plus"></i>
-          <span>Add skill</span>
-          <i data-lucide="chevron-down"></i>
-        </button>
-        <div class="st-dropdown-menu" id="stAddSkillDropdown" role="menu" ${this.skillAddMenuOpen ? '' : 'hidden'}>
-          <button type="button" class="st-dropdown-item" data-st-add-skill-mode="github" role="menuitem">
-            <i data-lucide="github"></i>
-            <span>From GitHub</span>
+      <div class="st-inline-controls">
+        ${disableAllBtnHtml}
+        <div class="st-menu-wrap" id="stAddSkillMenuWrap">
+          <button type="button" class="st-btn st-btn-primary" id="btnStAddSkillMenu" aria-haspopup="true" aria-expanded="${this.skillAddMenuOpen ? 'true' : 'false'}">
+            <i data-lucide="plus"></i>
+            <span>Add skill</span>
+            <i data-lucide="chevron-down"></i>
           </button>
-          <button type="button" class="st-dropdown-item" data-st-add-skill-mode="custom" role="menuitem">
-            <i data-lucide="file-plus"></i>
-            <span>Custom</span>
-          </button>
+          <div class="st-dropdown-menu" id="stAddSkillDropdown" role="menu" ${this.skillAddMenuOpen ? '' : 'hidden'}>
+            <button type="button" class="st-dropdown-item" data-st-add-skill-mode="github" role="menuitem">
+              <i data-lucide="github"></i>
+              <span>From GitHub</span>
+            </button>
+            <button type="button" class="st-dropdown-item" data-st-add-skill-mode="custom" role="menuitem">
+              <i data-lucide="file-plus"></i>
+              <span>Custom</span>
+            </button>
+          </div>
         </div>
       </div>
     `;
@@ -1785,10 +1293,48 @@ export class SettingsController {
       this.render();
     });
     root.querySelector('#stProviderApiKey')?.addEventListener('input', (e) => {
-      this.studio.provider.updateProvider(this.selectedProviderId, { apiKey: e.target.value.trim() });
+      const nextVal = e.target.value.trim();
+      const wasSim = this.studio.provider.isSimulationActive(this.selectedProviderId);
+      this.studio.provider.updateProvider(this.selectedProviderId, { apiKey: nextVal });
+      if (isSimulationKey(nextVal) && !wasSim) {
+        this.studio.provider.enableSimulationMode(this.selectedProviderId).then(() => {
+          this.studio._populateModelSelect?.();
+          this.studio._updateConnectionStatus();
+          this.studio._updateHomeStatusStrip();
+          this.studio._syncComposerConnectCard?.();
+          this.render();
+        });
+      }
+    });
+    root.querySelector('#btnStUseSimKey')?.addEventListener('click', async () => {
+      await this.studio.provider.enableSimulationMode(this.selectedProviderId);
+      this.studio._populateModelSelect?.();
+      this.studio._updateConnectionStatus();
+      this.studio._updateHomeStatusStrip();
+      this.studio._syncComposerConnectCard?.();
+      this.studio.showPromiseToast?.({ message: 'Local LLM Simulation Key active', tone: 'success' });
+      this.render();
+    });
+    root.querySelector('#btnStClearSimKey')?.addEventListener('click', () => {
+      this.studio.provider.updateProvider(this.selectedProviderId, { apiKey: '' });
+      this.studio._updateConnectionStatus();
+      this.studio._updateHomeStatusStrip();
+      this.studio._syncComposerConnectCard?.();
+      this.render();
+    });
+    root.querySelectorAll('[data-st-sim-scenario]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const scenario = btn.getAttribute('data-st-sim-scenario') || 'clean';
+        this.studio.provider.setSimulationScenario(scenario);
+        this.render();
+      });
     });
     root.querySelector('#stProviderBaseUrl')?.addEventListener('input', (e) => {
       this.studio.provider.updateProvider(this.selectedProviderId, { baseUrl: e.target.value.trim() });
+    });
+    root.querySelector('#stProviderBaseUrl')?.addEventListener('change', (e) => {
+      this.studio.provider.updateProvider(this.selectedProviderId, { baseUrl: e.target.value.trim() });
+      this.render();
     });
     root.querySelector('#btnStResetHost')?.addEventListener('click', () => {
       this.studio.provider.updateProvider(this.selectedProviderId, { baseUrl: '' });
@@ -1804,8 +1350,10 @@ export class SettingsController {
       if (!res.ok) {
         this.studio.showToast(res.error || 'Connection check failed', true);
       } else {
+        this.studio._populateModelSelect?.();
         this.studio._updateConnectionStatus();
         this.studio._updateHomeStatusStrip();
+        this.studio._syncComposerConnectCard?.();
       }
       this.render();
     });
@@ -1931,10 +1479,66 @@ export class SettingsController {
       const val = parseInt(e.target.value, 10);
       if (Number.isFinite(val) && val > 0) this.studio.provider.configure({ maxTokens: val });
     });
+    root.querySelector('#stGenReliabilityTier')?.addEventListener('change', (e) => {
+      this.studio.provider.configure({ reliabilityTier: e.target.value || 'auto' });
+      this.render({ animatePage: false });
+    });
+    root.querySelector('#stGenThinkingSlider')?.addEventListener('input', (e) => {
+      const level = thinkingLevelFromSliderIndex(e.target.value);
+      this.studio.provider.configure({ thinkingBudget: level, disableThinking: level === 'off' });
+      this.render({ animatePage: false });
+    });
+    root.querySelectorAll('[data-st-thinking-level]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const level = btn.dataset.stThinkingLevel || 'auto';
+        this.studio.provider.configure({ thinkingBudget: level, disableThinking: level === 'off' });
+        this.render({ animatePage: false });
+      });
+    });
+    root.querySelector('#stGenDisableThinking')?.addEventListener('change', (e) => {
+      const off = Boolean(e.target.checked);
+      this.studio.provider.configure({
+        disableThinking: off,
+        thinkingBudget: off ? 'off' : (this.studio.provider.thinkingBudget === 'off' ? 'auto' : this.studio.provider.thinkingBudget),
+      });
+      this.render({ animatePage: false });
+    });
+    root.querySelectorAll('[data-st-context-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const presetId = btn.dataset.stContextPreset;
+        if (presetId === 'auto') {
+          this.studio.provider.configure({ contextBudgetMode: CONTEXT_BUDGET_MODES.AUTO, customContextWindow: null });
+        } else if (presetId === 'custom') {
+          const seed = this.studio.provider.customContextWindow || this.studio.provider.contextWindow || 65536;
+          this.studio.provider.configure({ contextBudgetMode: CONTEXT_BUDGET_MODES.CUSTOM, customContextWindow: seed });
+        } else {
+          const tokens = parseInt(btn.dataset.stContextTokens, 10);
+          if (Number.isFinite(tokens) && tokens >= 2048) {
+            this.studio.provider.configure({
+              contextBudgetMode: CONTEXT_BUDGET_MODES.PRESET,
+              customContextWindow: tokens,
+              contextWindow: tokens,
+            });
+          }
+        }
+        this.studio._updateContextBudgetMeter();
+        this.studio._updateHomeStatusStrip();
+        this.render({ animatePage: false });
+      });
+    });
     root.querySelector('#stGenContextWindow')?.addEventListener('input', (e) => {
       const val = parseInt(e.target.value, 10);
       if (Number.isFinite(val) && val >= 2048) {
-        this.studio.provider.configure({ contextWindow: val });
+        this.studio.provider.configure({
+          contextBudgetMode: CONTEXT_BUDGET_MODES.CUSTOM,
+          customContextWindow: val,
+          contextWindow: val,
+        });
+        const descEl = root.querySelector('#stGenContextRow .st-row-desc');
+        if (descEl && typeof this.studio.provider.getEffectiveContextBudget === 'function') {
+          const eff = this.studio.provider.getEffectiveContextBudget();
+          descEl.textContent = `Active limit: ${eff.label}. Defaults to provider-reported window or Auto.`;
+        }
         this.studio._updateContextBudgetMeter();
         this.studio._updateHomeStatusStrip();
       }
@@ -1949,6 +1553,15 @@ export class SettingsController {
     });
 
     // ── Agent bindings ──
+    root.querySelector('#stTogglePipelineV2')?.addEventListener('change', (e) => {
+      this.studio.agentPrefs.pipelineV2 = Boolean(e.target.checked);
+      this.studio._saveAgentPrefs();
+      this.studio.showToast(
+        this.studio.agentPrefs.pipelineV2
+          ? 'Pipeline v2 enabled (offline gate & atomic checkpoints)'
+          : 'Pipeline v2 disabled (classic v1 pipeline)'
+      );
+    });
     root.querySelector('#stToggleSubAgents')?.addEventListener('change', (e) => {
       this.studio.agentPrefs.subAgents = e.target.checked;
       this.studio._saveAgentPrefs();
@@ -1959,18 +1572,36 @@ export class SettingsController {
       this.studio._saveAgentPrefs();
       this.studio._syncAgentPrefsUI();
     });
+    root.querySelector('#stSearchProvider')?.addEventListener('change', (e) => {
+      this.studio.agentPrefs.searchProvider = e.target.value || 'free';
+      this.webSearchResult = null;
+      this.studio._saveAgentPrefs();
+      this.render();
+    });
+    root.querySelector('#stSearchApiKey')?.addEventListener('input', (e) => {
+      this.studio.agentPrefs.searchApiKey = e.target.value.trim();
+      this.studio._saveAgentPrefs();
+    });
     root.querySelector('#btnStTestWebSearch')?.addEventListener('click', async () => {
       this.webSearchTesting = true;
       this.render();
       try {
-        const res = await performWebSearch('React Tailwind CSS latest release', { limit: 3 });
+        const res = await performWebSearch('React 19 Tailwind CSS release notes', {
+          limit: 4,
+          provider: this.studio.agentPrefs.searchProvider || 'free',
+          apiKey: this.studio.agentPrefs.searchApiKey || '',
+        });
         this.webSearchResult = {
           summary: res.results?.length
             ? `Connected via ${res.engine} (${res.elapsedMs}ms · ${res.results.length} results)`
-            : 'No results returned.',
-          items: (res.results || []).slice(0, 3),
+            : (res.error || 'No results returned.'),
+          items: (res.results || []).slice(0, 4),
         };
       } catch (err) {
+        this.webSearchResult = {
+          summary: err?.message || 'Web search test failed',
+          items: [],
+        };
         this.studio.showToast(err?.message || 'Web search test failed', true);
       } finally {
         this.webSearchTesting = false;
@@ -2032,6 +1663,13 @@ export class SettingsController {
         this.studio._renderSkillsIndicator();
         this.render();
       }
+    });
+    root.querySelector('#btnStDisableAllSkills')?.addEventListener('click', () => {
+      this.studio.skillManager.disableAll();
+      this.studio._renderSkillsIndicator();
+      this.studio._updateContextBudgetMeter();
+      this.studio.showToast('All skills disabled');
+      this.render();
     });
     root.querySelector('#btnStAddSkillMenu')?.addEventListener('click', (e) => {
       e.stopPropagation();

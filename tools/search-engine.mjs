@@ -1,17 +1,31 @@
 /**
- * WebForge Studio — Free Zero-API-Key Multi-Engine Web Search & GitHub Skill Discovery
+ * WebForge Studio — Real Multi-Engine Web Search & GitHub Skill Discovery
  * Zero external dependencies; uses Node.js built-in fetch().
  *
  * Strategy:
- * 1. DuckDuckGo HTML/Lite (full web search — works best on residential IPs via start.bat)
- * 2. DuckDuckGo Instant Answer API (entity summaries & direct answers)
- * 3. Multi-source keyless fallback & enrichment: Wikipedia API + Hacker News Algolia + MDN Docs
- *    (guarantees real, accurate web results even when DDG throttles cloud/shared IPs)
+ * 1. Optional Commercial API Key (when configured in Settings -> Agent or server env):
+ *    - Tavily Search API (`https://api.tavily.com/search`)
+ *    - Brave Search API (`https://api.search.brave.com/res/v1/web/search`)
+ *    - Serper Google Search API (`https://google.serper.dev/search`)
+ * 2. Free Keyless General-Web Cascade (real web pages — no Wikipedia-only fallback):
+ *    - DuckDuckGo HTML / Lite (with explicit bot-challenge detection)
+ *    - Bing Web RSS & Bing Web HTML
+ *    - Brave Web Search HTML
+ *    - Public SearXNG JSON instances
+ *    - MDN Web Docs (enrichment for web dev API queries only)
  */
 
 const BROWSER_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-const APP_UA = 'WebForgeStudio/2.0 (+https://github.com/webforge)';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+const APP_UA = 'WebForgeStudio/2.1 (+https://github.com/webforge)';
+
+export const ALLOWED_SEARCH_PROVIDERS = Object.freeze(['free', 'tavily', 'brave', 'serper']);
+
+const PUBLIC_SEARXNG_INSTANCES = Object.freeze([
+  'https://search.sapti.me',
+  'https://searx.be',
+  'https://priv.au',
+]);
 
 export function decodeHtmlEntities(str = '') {
   return String(str)
@@ -26,6 +40,15 @@ export function decodeHtmlEntities(str = '') {
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function isValidHttpUrl(rawUrl = '') {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 export function unwrapDuckDuckGoUrl(rawHref = '') {
@@ -47,7 +70,13 @@ export function unwrapDuckDuckGoUrl(rawHref = '') {
   }
 }
 
+export function isDuckDuckGoBotChallenge(html = '') {
+  const text = String(html || '');
+  return /anomaly-modal|bots use duckduckgo|challenge-form|please complete the following challenge|cc=botnet/i.test(text);
+}
+
 export function parseDuckDuckGoHtml(html = '', limit = 8) {
+  if (isDuckDuckGoBotChallenge(html)) return [];
   const results = [];
   const blockRegex = /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|span)>)?/gi;
   let match;
@@ -63,6 +92,7 @@ export function parseDuckDuckGoHtml(html = '', limit = 8) {
 }
 
 export function parseDuckDuckGoLite(html = '', limit = 8) {
+  if (isDuckDuckGoBotChallenge(html)) return [];
   const results = [];
   const linkRegex = /<a[^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/gi;
   const snippetRegex = /<td[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>([\s\S]*?)<\/td>/gi;
@@ -84,7 +114,68 @@ export function parseDuckDuckGoLite(html = '', limit = 8) {
   return results;
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 6500) {
+export function parseBingRss(xml = '', limit = 8) {
+  const results = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let match;
+  while ((match = itemRe.exec(String(xml || ''))) !== null && results.length < limit) {
+    const block = match[1];
+    const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
+    const linkMatch = block.match(/<link>([\s\S]*?)<\/link>/i);
+    const descMatch = block.match(/<description>([\s\S]*?)<\/description>/i);
+    const title = decodeHtmlEntities(titleMatch?.[1] || '');
+    const url = decodeHtmlEntities(linkMatch?.[1] || '').trim();
+    const snippet = decodeHtmlEntities(descMatch?.[1] || '');
+    if (title && isValidHttpUrl(url) && !/bing\.com\/ck\/a/i.test(url)) {
+      results.push({ title, url, snippet, source: 'Bing Web' });
+    }
+  }
+  return results;
+}
+
+export function parseBingHtml(html = '', limit = 8) {
+  const results = [];
+  const blockRe = /<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+  let match;
+  while ((match = blockRe.exec(String(html || ''))) !== null && results.length < limit) {
+    const block = match[1];
+    const linkMatch = block.match(/<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const rawUrl = decodeHtmlEntities(linkMatch[1]);
+    const title = decodeHtmlEntities(linkMatch[2]);
+    const snippetMatch =
+      block.match(/<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>([\s\S]*?)<\/p>/i) ||
+      block.match(/<div[^>]*class="[^"]*b_caption[^"]*"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippet = decodeHtmlEntities(snippetMatch?.[1] || '');
+    if (title && isValidHttpUrl(rawUrl) && !/bing\.com\/ck\/a/i.test(rawUrl)) {
+      results.push({ title, url: rawUrl, snippet, source: 'Bing Web' });
+    }
+  }
+  return results;
+}
+
+export function parseBraveHtml(html = '', limit = 8) {
+  const results = [];
+  const text = String(html || '');
+  const snippetRe = /<div[^>]*data-type="web"[^>]*>([\s\S]*?)(?=<div[^>]*data-type="web"|<footer|$)/gi;
+  let match;
+  while ((match = snippetRe.exec(text)) !== null && results.length < limit) {
+    const block = match[1];
+    const anchor = block.match(/<a[^>]*href="(https?:\/\/[^"]+)"[^>]*>[\s\S]*?<(?:div|span)[^>]*class="[^"]*title[^"]*"[^>]*>([\s\S]*?)<\/(?:div|span)>/i) ||
+      block.match(/<a[^>]*href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!anchor) continue;
+    const url = decodeHtmlEntities(anchor[1]);
+    const title = decodeHtmlEntities(anchor[2]);
+    const descMatch = block.match(/<(?:div|p)[^>]*class="[^"]*(?:snippet-description|generic-snippet|content)[^"]*"[^>]*>([\s\S]*?)<\/(?:div|p)>/i);
+    const snippet = decodeHtmlEntities(descMatch?.[1] || '');
+    if (title && isValidHttpUrl(url) && !/search\.brave\.com/i.test(url)) {
+      results.push({ title, url, snippet, source: 'Brave Web' });
+    }
+  }
+  return results;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -94,8 +185,141 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 6500) {
   }
 }
 
+async function searchTavilyApi(query, apiKey, limit = 6) {
+  const res = await fetchWithTimeout(
+    'https://api.tavily.com/search',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        api_key: apiKey,
+        query,
+        max_results: limit,
+        search_depth: 'basic',
+        include_answer: false,
+      }),
+    },
+    7000
+  );
+  if (!res.ok) {
+    throw new Error(`Tavily Search API returned HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const list = Array.isArray(data.results) ? data.results : [];
+  return list
+    .filter((r) => r?.title && isValidHttpUrl(r?.url))
+    .map((r) => ({
+      title: decodeHtmlEntities(r.title),
+      url: String(r.url).trim(),
+      snippet: decodeHtmlEntities(r.content || r.snippet || '').slice(0, 320),
+      source: 'Tavily Web',
+    }));
+}
+
+async function searchBraveApi(query, apiKey, limit = 6) {
+  const res = await fetchWithTimeout(
+    `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${encodeURIComponent(limit)}`,
+    {
+      headers: {
+        Accept: 'application/json',
+        'X-Subscription-Token': apiKey,
+      },
+    },
+    7000
+  );
+  if (!res.ok) {
+    throw new Error(`Brave Search API returned HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const list = Array.isArray(data.web?.results) ? data.web.results : [];
+  return list
+    .filter((r) => r?.title && isValidHttpUrl(r?.url))
+    .map((r) => ({
+      title: decodeHtmlEntities(r.title),
+      url: String(r.url).trim(),
+      snippet: decodeHtmlEntities(r.description || '').slice(0, 320),
+      source: 'Brave Search API',
+    }));
+}
+
+async function searchSerperApi(query, apiKey, limit = 6) {
+  const res = await fetchWithTimeout(
+    'https://google.serper.dev/search',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-API-KEY': apiKey,
+      },
+      body: JSON.stringify({ q: query, num: limit }),
+    },
+    7000
+  );
+  if (!res.ok) {
+    throw new Error(`Serper API returned HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const list = Array.isArray(data.organic) ? data.organic : [];
+  return list
+    .filter((r) => r?.title && isValidHttpUrl(r?.link))
+    .map((r) => ({
+      title: decodeHtmlEntities(r.title),
+      url: String(r.link).trim(),
+      snippet: decodeHtmlEntities(r.snippet || '').slice(0, 320),
+      source: 'Google (Serper)',
+    }));
+}
+
+async function searchBingWeb(query, limit) {
+  // 1) Bing RSS web feed — clean structured general web results across residential & cloud IPs
+  try {
+    const rssRes = await fetchWithTimeout(
+      `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&setlang=en-US`,
+      {
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'application/rss+xml, application/xml, text/xml, */*',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      },
+      5500
+    );
+    if (rssRes.ok) {
+      const xml = await rssRes.text();
+      const parsed = parseBingRss(xml, limit);
+      if (parsed.length) return { engine: 'Bing Web', results: parsed };
+    }
+  } catch {
+    // Fall through to Bing HTML
+  }
+
+  // 2) Bing Web HTML
+  try {
+    const htmlRes = await fetchWithTimeout(
+      `https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=en-US`,
+      {
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      },
+      5500
+    );
+    if (htmlRes.ok) {
+      const html = await htmlRes.text();
+      const parsed = parseBingHtml(html, limit);
+      if (parsed.length) return { engine: 'Bing Web', results: parsed };
+    }
+  } catch {
+    // Fall through
+  }
+
+  return { engine: null, results: [] };
+}
+
 async function searchDuckDuckGo(query, limit) {
-  // Try HTML endpoint first, then Lite endpoint
+  // Try HTML endpoint first, then Lite endpoint (skipping bot challenge responses)
   try {
     const res = await fetchWithTimeout('https://html.duckduckgo.com/html/', {
       method: 'POST',
@@ -105,7 +329,7 @@ async function searchDuckDuckGo(query, limit) {
         'Accept-Language': 'en-US,en;q=0.9',
       },
       body: new URLSearchParams({ q: query }).toString(),
-    });
+    }, 5000);
     if (res.status === 200) {
       const html = await res.text();
       const parsed = parseDuckDuckGoHtml(html, limit);
@@ -124,7 +348,7 @@ async function searchDuckDuckGo(query, limit) {
         'Accept-Language': 'en-US,en;q=0.9',
       },
       body: new URLSearchParams({ q: query }).toString(),
-    });
+    }, 5000);
     if (res.status === 200) {
       const html = await res.text();
       const parsed = parseDuckDuckGoLite(html, limit);
@@ -137,82 +361,59 @@ async function searchDuckDuckGo(query, limit) {
   return { engine: null, results: [] };
 }
 
-async function searchDuckDuckGoInstant(query) {
+async function searchBraveWeb(query, limit) {
   try {
     const res = await fetchWithTimeout(
-      `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`,
-      { headers: { 'User-Agent': APP_UA } },
-      4500
+      `https://search.brave.com/search?q=${encodeURIComponent(query)}&source=web`,
+      {
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      },
+      5500
     );
-    if (!res.ok) return [];
-    const data = await res.json();
-    const out = [];
-    if (data.AbstractText && data.AbstractURL) {
-      out.push({
-        title: data.Heading || query,
-        url: data.AbstractURL,
-        snippet: decodeHtmlEntities(data.AbstractText).slice(0, 320),
-        source: data.AbstractSource || 'DuckDuckGo Instant',
-      });
+    if (res.ok) {
+      const html = await res.text();
+      const parsed = parseBraveHtml(html, limit);
+      if (parsed.length) return { engine: 'Brave Web', results: parsed };
     }
-    for (const topic of (data.RelatedTopics || []).slice(0, 4)) {
-      if (topic?.Text && topic?.FirstURL) {
-        out.push({
-          title: topic.Text.split(' - ')[0].slice(0, 90),
-          url: topic.FirstURL,
-          snippet: decodeHtmlEntities(topic.Text).slice(0, 260),
-          source: 'DuckDuckGo Instant',
-        });
-      }
-    }
-    return out;
   } catch {
-    return [];
+    // Fall through
   }
+  return { engine: null, results: [] };
 }
 
-async function searchWikipedia(query, limit = 4) {
-  try {
-    const res = await fetchWithTimeout(
-      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=&format=json&srlimit=${limit}`,
-      { headers: { 'User-Agent': APP_UA } },
-      5000
-    );
-    if (!res.ok) return [];
-    const data = await res.json();
-    return (data.query?.search || []).map((item) => ({
-      title: item.title,
-      url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, '_'))}`,
-      snippet: decodeHtmlEntities(item.snippet || ''),
-      source: 'Wikipedia',
-    }));
-  } catch {
-    return [];
+async function searchSearxng(query, limit) {
+  for (const base of PUBLIC_SEARXNG_INSTANCES) {
+    try {
+      const res = await fetchWithTimeout(
+        `${base}/search?q=${encodeURIComponent(query)}&format=json&language=en`,
+        {
+          headers: {
+            'User-Agent': APP_UA,
+            Accept: 'application/json',
+          },
+        },
+        3800
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      const list = (Array.isArray(data.results) ? data.results : [])
+        .filter((r) => r?.title && isValidHttpUrl(r?.url))
+        .slice(0, limit)
+        .map((r) => ({
+          title: decodeHtmlEntities(r.title),
+          url: String(r.url).trim(),
+          snippet: decodeHtmlEntities(r.content || '').slice(0, 300),
+          source: 'SearXNG Web',
+        }));
+      if (list.length) return { engine: 'SearXNG Web', results: list };
+    } catch {
+      // Try next public instance
+    }
   }
-}
-
-async function searchHackerNews(query, limit = 4) {
-  try {
-    const res = await fetchWithTimeout(
-      `https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=${limit}&query=${encodeURIComponent(query)}`,
-      { headers: { 'User-Agent': APP_UA } },
-      5000
-    );
-    if (!res.ok) return [];
-    const data = await res.json();
-    return (data.hits || [])
-      .filter((h) => h.title && (h.url || h.objectID))
-      .map((h) => ({
-        title: h.title,
-        url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
-        snippet: h.story_text
-          ? decodeHtmlEntities(h.story_text).slice(0, 240)
-          : `${h.points || 0} points · ${h.num_comments || 0} comments · ${String(h.created_at || '').slice(0, 10)}`,
-        source: 'Web / HN Index',
-      }));
-  } catch {
-    return [];
-  }
+  return { engine: null, results: [] };
 }
 
 async function searchMdn(query, limit = 3) {
@@ -223,7 +424,7 @@ async function searchMdn(query, limit = 3) {
     const res = await fetchWithTimeout(
       `https://developer.mozilla.org/api/v1/search?q=${encodeURIComponent(query)}&size=${limit}`,
       { headers: { 'User-Agent': APP_UA } },
-      4500
+      4000
     );
     if (!res.ok) return [];
     const data = await res.json();
@@ -242,7 +443,7 @@ export function dedupeSearchResults(list = [], limit = 8) {
   const seen = new Set();
   const out = [];
   for (const item of list) {
-    if (!item?.url || !item?.title) continue;
+    if (!item?.url || !item?.title || !isValidHttpUrl(item.url)) continue;
     const key = item.url.replace(/\/+$/, '').toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -257,46 +458,95 @@ export function dedupeSearchResults(list = [], limit = 8) {
   return out;
 }
 
-export async function runKeylessWebSearch(rawQuery, { limit = 6 } = {}) {
-  const query = String(rawQuery || '').trim();
+export async function runWebSearch(rawQuery, { limit = 6, provider = 'free', apiKey = '' } = {}) {
+  const query = String(rawQuery || '').trim().slice(0, 260);
   if (!query) return { query: '', engine: 'none', results: [], elapsedMs: 0 };
 
   const start = Date.now();
   const cappedLimit = Math.max(1, Math.min(12, Number(limit) || 6));
+  const cleanProvider = ALLOWED_SEARCH_PROVIDERS.includes(String(provider || 'free').toLowerCase())
+    ? String(provider || 'free').toLowerCase()
+    : 'free';
 
-  // 1) Primary full-web DuckDuckGo search
-  const ddg = await searchDuckDuckGo(query, cappedLimit);
-  if (ddg.results.length >= 3) {
+  // 1) Optional Commercial Search API (user Settings key supplied at runtime only)
+  const resolvedKey = String(apiKey || '').trim();
+
+  if (cleanProvider !== 'free' && resolvedKey) {
+    try {
+      let apiResults = [];
+      let engineLabel = '';
+      if (cleanProvider === 'tavily') {
+        apiResults = await searchTavilyApi(query, resolvedKey, cappedLimit);
+        engineLabel = 'Tavily Search API';
+      } else if (cleanProvider === 'brave') {
+        apiResults = await searchBraveApi(query, resolvedKey, cappedLimit);
+        engineLabel = 'Brave Search API';
+      } else if (cleanProvider === 'serper') {
+        apiResults = await searchSerperApi(query, resolvedKey, cappedLimit);
+        engineLabel = 'Google (Serper API)';
+      }
+      if (apiResults.length) {
+        return {
+          query,
+          engine: engineLabel,
+          results: dedupeSearchResults(apiResults, cappedLimit),
+          elapsedMs: Date.now() - start,
+        };
+      }
+    } catch (apiErr) {
+      // Surface explicit API key errors when user intentionally selected a keyed provider
+      throw new Error(apiErr?.message || `${cleanProvider} search request failed`);
+    }
+  } else if (cleanProvider !== 'free' && !resolvedKey) {
+    throw new Error(`Add an API key for ${cleanProvider} in Settings → Agent, or switch Search Provider to Free Multi-Engine.`);
+  }
+
+  // 2) Free Keyless General-Web Cascade (runs real web engines in parallel for speed & accuracy)
+  const [bing, ddg] = await Promise.all([
+    searchBingWeb(query, cappedLimit),
+    searchDuckDuckGo(query, cappedLimit),
+  ]);
+
+  const primaryPool = dedupeSearchResults([...ddg.results, ...bing.results], cappedLimit);
+  if (primaryPool.length >= 3) {
+    const engines = [ddg.results.length ? ddg.engine : null, bing.results.length ? bing.engine : null].filter(Boolean);
     return {
       query,
-      engine: ddg.engine,
-      results: dedupeSearchResults(ddg.results, cappedLimit),
+      engine: engines.join(' + ') || 'Web Search',
+      results: primaryPool,
       elapsedMs: Date.now() - start,
     };
   }
 
-  // 2) Parallel keyless fallback & web-index blend (always works without API keys)
-  const [instant, hn, mdn, wiki] = await Promise.all([
-    searchDuckDuckGoInstant(query),
-    searchHackerNews(query, 4),
+  // 3) Secondary Real-Web Fallback: Brave Web HTML + SearXNG JSON + MDN (dev queries only)
+  const [brave, searx, mdn] = await Promise.all([
+    searchBraveWeb(query, cappedLimit),
+    searchSearxng(query, cappedLimit),
     searchMdn(query, 3),
-    searchWikipedia(query, 4),
   ]);
 
-  const combined = dedupeSearchResults([...ddg.results, ...instant, ...mdn, ...hn, ...wiki], cappedLimit);
-  const engines = [];
-  if (ddg.results.length) engines.push(ddg.engine);
-  if (instant.length) engines.push('DuckDuckGo Instant');
-  if (mdn.length) engines.push('MDN');
-  if (hn.length) engines.push('Web/HN');
-  if (wiki.length) engines.push('Wikipedia');
+  const combined = dedupeSearchResults(
+    [...ddg.results, ...bing.results, ...brave.results, ...searx.results, ...mdn],
+    cappedLimit
+  );
+  const engines = [
+    ddg.results.length ? ddg.engine : null,
+    bing.results.length ? bing.engine : null,
+    brave.results.length ? brave.engine : null,
+    searx.results.length ? searx.engine : null,
+    mdn.length ? 'MDN' : null,
+  ].filter(Boolean);
 
   return {
     query,
-    engine: engines.join(' + ') || 'Keyless Multi-Search',
+    engine: engines.join(' + ') || 'Free Multi-Engine Web Search',
     results: combined,
     elapsedMs: Date.now() - start,
   };
+}
+
+export async function runKeylessWebSearch(rawQuery, opts = {}) {
+  return runWebSearch(rawQuery, { ...opts, provider: opts.provider || 'free' });
 }
 
 /**

@@ -6,6 +6,8 @@
 
 import { isHtmlVfs } from './context-budget.mjs';
 import { SHADCN_TAILWIND_CONFIG_SCRIPT, SHADCN_THEME_VARS_CSS } from './ui-preview-builder.mjs';
+import { PREVIEW_KIT_MANIFEST } from './ui-library-schema.mjs';
+import { buildSharedPreviewShimCode } from './ui-tsx-sandbox.mjs';
 
 export class PreviewManager {
   constructor(callbacks = {}) {
@@ -49,6 +51,7 @@ export class PreviewManager {
       this.tooltip.classList.remove('visible');
     }
     this._syncInspectModeToFrame();
+    window.WebForgeEditorShell?.sync?.();
     return this.inspectMode;
   }
 
@@ -123,6 +126,7 @@ export class PreviewManager {
       btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
+    window.WebForgeEditorShell?.sync?.();
   }
 
   refresh() {
@@ -246,16 +250,22 @@ export class PreviewManager {
     this.callbacks.onError?.(this.activeErrors);
   }
 
-  renderErrorIndicator() {
+  renderErrorIndicator(opts = {}) {
     const btn = document.getElementById('btnAutoFix');
     const count = this.activeErrors.length;
     if (btn) {
       btn.classList.toggle('has-errors', count > 0);
+      let text = count > 0 ? `Fix (${count})` : 'Verify & Fix';
+      if (opts.autoFixing && opts.attemptNumber && opts.maxAttempts) {
+        text = `Auto-fixing ${opts.attemptNumber}/${opts.maxAttempts}…`;
+      } else if (opts.paused && count > 0) {
+        text = `Fix (${count})`;
+      }
       const label = btn.querySelector('.btn-label');
       if (label) {
-        label.textContent = count > 0 ? `Auto-Fix (${count})` : 'Verify & Fix';
+        label.textContent = text;
       } else {
-        btn.innerHTML = `<i data-lucide="wrench"></i><span class="btn-label">${count > 0 ? `Auto-Fix (${count})` : 'Verify &amp; Fix'}</span>`;
+        btn.innerHTML = `<i data-lucide="wrench"></i><span class="btn-label">${text}</span>`;
         if (typeof window.lucide !== 'undefined') {
           try { window.lucide.createIcons({ root: btn }); } catch {}
         }
@@ -272,7 +282,7 @@ export class PreviewManager {
       tag: data.tag || 'div',
       classes,
       id: data.id || '',
-      text: String(data.text || '').trim().slice(0, 80),
+      text: String(data.text || '').trim().slice(0, 240),
       label,
     };
 
@@ -282,23 +292,41 @@ export class PreviewManager {
     this.tooltip.dataset.classes = this.selectedElement.classes;
     this.tooltip.dataset.id = this.selectedElement.id;
 
+    // Reset any previously open inline edit panel when selecting a new element
+    const inlinePanel = document.getElementById('wfInlineEditPanel');
+    const quickBar = document.getElementById('wfTooltipQuickBar');
+    if (inlinePanel) {
+      inlinePanel.classList.add('hidden');
+      inlinePanel.innerHTML = '';
+    }
+    if (quickBar) quickBar.classList.remove('hidden');
+    this.tooltip.classList.remove('is-inline-editing');
+
     const iframeRect = this.iframe.getBoundingClientRect();
     const elemTop = iframeRect.top + (data.rect?.top || 0);
     const elemBottom = iframeRect.top + (data.rect?.bottom ?? ((data.rect?.top || 0) + (data.rect?.height || 0)));
     const minTop = iframeRect.top + 8;
-    const maxTop = Math.max(minTop, window.innerHeight - 58);
-    const aboveTop = elemTop - 48;
+    const maxTop = Math.max(minTop, window.innerHeight - 64);
+    const aboveTop = elemTop - 52;
     const targetTop = aboveTop >= minTop ? aboveTop : elemBottom + 8;
 
     this.tooltip.style.top = Math.min(Math.max(minTop, targetTop), maxTop) + 'px';
-    this.tooltip.style.left = Math.max(iframeRect.left + 8, Math.min(iframeRect.left + (data.rect?.left || 0), window.innerWidth - 290)) + 'px';
+    this.tooltip.style.left = Math.max(iframeRect.left + 8, Math.min(iframeRect.left + (data.rect?.left || 0), window.innerWidth - 380)) + 'px';
     this.tooltip.classList.add('visible');
   }
 
   clearSelectedElement() {
     this.selectedElement = null;
-    this.tooltip?.classList.remove('visible');
+    this.tooltip?.classList.remove('visible', 'is-inline-editing');
+    const inlinePanel = document.getElementById('wfInlineEditPanel');
+    const quickBar = document.getElementById('wfTooltipQuickBar');
+    if (inlinePanel) {
+      inlinePanel.classList.add('hidden');
+      inlinePanel.innerHTML = '';
+    }
+    if (quickBar) quickBar.classList.remove('hidden');
     document.getElementById('selectedElementChip')?.classList.add('hidden');
+    window.WebForgeEditorShell?.sync?.();
   }
 
   getSelectedElementContext() {
@@ -320,8 +348,8 @@ export class PreviewManager {
 
   getStandaloneTemplate(files) {
     return isHtmlVfs(files)
-      ? this._getHtmlWebsiteTemplate(files, { inspector: false })
-      : this._getRunnerTemplate(files, { inspector: false });
+      ? this._getHtmlWebsiteTemplate(files, { inspector: false, standalone: true })
+      : this._getRunnerTemplate(files, { inspector: false, standalone: true });
   }
 
   _buildSharedRuntimeBridge(inspectorEnabled, initialInspect) {
@@ -405,7 +433,7 @@ export class PreviewManager {
             tag: e.target.tagName.toLowerCase(),
             classes: (typeof e.target.className === 'string' ? e.target.className : '').trim(),
             id: e.target.id || '',
-            text: (e.target.innerText || e.target.textContent || '').trim().slice(0, 80),
+            text: (e.target.innerText || e.target.textContent || '').trim().slice(0, 240),
             rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width, height: r.height }
           }, '*');
         }, true);
@@ -415,6 +443,7 @@ export class PreviewManager {
 
   _getRunnerTemplate(files, opts = {}) {
     const inspectorEnabled = opts.inspector !== false;
+    const isStandalone = Boolean(opts.standalone);
     const jsonString = JSON.stringify(files);
     const base64Files = btoa(unescape(encodeURIComponent(jsonString)));
     const bridge = this._buildSharedRuntimeBridge(inspectorEnabled, this.inspectMode);
@@ -423,20 +452,39 @@ export class PreviewManager {
         ? window.location.origin
         : '';
 
+    const reactScript = !isStandalone && appOrigin
+      ? `${appOrigin}${PREVIEW_KIT_MANIFEST.runtimeAssets.react}`
+      : 'https://unpkg.com/react@18.3.1/umd/react.production.min.js';
+    const reactDomScript = !isStandalone && appOrigin
+      ? `${appOrigin}${PREVIEW_KIT_MANIFEST.runtimeAssets.reactDom}`
+      : 'https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js';
+    const babelScript = !isStandalone && appOrigin
+      ? `${appOrigin}${PREVIEW_KIT_MANIFEST.runtimeAssets.babel}`
+      : 'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.10/babel.min.js';
+    const tailwindHead = isStandalone
+      ? SHADCN_TAILWIND_CONFIG_SCRIPT.replace(
+          PREVIEW_KIT_MANIFEST.runtimeAssets.tailwind,
+          'https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4'
+        )
+      : appOrigin
+        ? SHADCN_TAILWIND_CONFIG_SCRIPT.replace(
+            PREVIEW_KIT_MANIFEST.runtimeAssets.tailwind,
+            `${appOrigin}${PREVIEW_KIT_MANIFEST.runtimeAssets.tailwind}`
+          )
+        : SHADCN_TAILWIND_CONFIG_SCRIPT;
+
+    const sharedShimsCode = buildSharedPreviewShimCode();
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  ${SHADCN_TAILWIND_CONFIG_SCRIPT}
-  <script src="https://unpkg.com/react@18.2.0/umd/react.development.js" crossorigin></script>
-  <script src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.development.js" crossorigin></script>
+  ${tailwindHead}
+  <script src="${reactScript}" crossorigin></script>
+  <script src="${reactDomScript}" crossorigin></script>
   <script>window.react = window.React; window.__WF_ORIGIN__ = ${JSON.stringify(appOrigin)};</script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js" crossorigin></script>
-  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.js"></script>
-  <script src="https://unpkg.com/lucide-react@0.460.0/dist/umd/lucide-react.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js" crossorigin></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js" crossorigin></script>
+  <script src="${babelScript}" crossorigin></script>
   <style>
     ${SHADCN_THEME_VARS_CSS}
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #fff; min-height: 100vh; }
@@ -470,7 +518,9 @@ export class PreviewManager {
           }, '*');
         } catch (e) {}
 
-        document.getElementById('root').innerHTML = \`
+        var rootEl = document.getElementById('root');
+        if (!rootEl) return;
+        rootEl.innerHTML = \`
           <div style="padding: 20px; color: #991b1b; background: #fef2f2; border: 1px solid #fecaca; border-radius: 12px; margin: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; font-size: 13px; line-height: 1.6;">
             <h3 style="margin: 0 0 8px 0; font-size: 15px; font-weight: 700; color: #dc2626;">\${escapeHtmlLocal(title)}</h3>
             <p style="margin: 0;">\${escapeHtmlLocal(message)}</p>
@@ -478,53 +528,55 @@ export class PreviewManager {
         \`;
       }
 
+      if (!window.React || !window.ReactDOM || !window.Babel) {
+        renderError('Preview Runtime Missing', 'Could not load React or Babel in the preview sandbox.');
+        return;
+      }
+
+      ${sharedShimsCode}
+
+      var shims = window.__wfCreatePreviewShims(window.React, window.ReactDOM, {
+        showToast: function(msg) {
+          console.log('[Toast]', msg);
+        }
+      });
+      var SafeReact = shims.SafeReact;
+      var FALLBACK_IMG_SVG = shims.FALLBACK_IMG_SVG;
+
       window.addEventListener('error', function(e) {
-        renderError('Runtime Error', e.message + ' (at ' + e.filename + ':' + e.lineno + ':' + e.colno + ')', e.error?.stack);
+        if (!e || !e.message) return;
+        renderError('Runtime Error', e.message + (e.filename ? ' (at ' + e.filename + ':' + e.lineno + ':' + e.colno + ')' : ''), e.error?.stack);
       });
       window.addEventListener('unhandledrejection', function(e) {
         renderError('Promise Rejection', e.reason?.message || String(e.reason), e.reason?.stack);
       });
 
+      // Non-fatal media/asset fallback: NEVER wipe #root or trigger auto-fix loops on broken external images/fonts
       document.addEventListener('error', function(e) {
-        const target = e.target;
-        if (!target || target === window) return;
-        const src = target.src || target.href || '';
-        if (src) renderError('Resource Load Error', target.tagName.toLowerCase() + ' failed to load: ' + src, '');
+        var target = e && e.target;
+        if (!target || target === window || !target.tagName) return;
+        var tag = String(target.tagName).toLowerCase();
+        var src = target.src || target.href || '';
+        if (tag === 'img') {
+          if (target.dataset && target.dataset.wfImgFallback) return;
+          if (target.dataset) target.dataset.wfImgFallback = '1';
+          target.src = FALLBACK_IMG_SVG;
+          console.warn('[WebForge] Image failed to load (replaced with fallback):', src);
+          return;
+        }
+        if (tag === 'video' || tag === 'audio' || tag === 'source' || tag === 'link') {
+          console.warn('[WebForge] Non-fatal ' + tag + ' load warning:', src);
+          return;
+        }
       }, true);
 
-      const rawLucide = window.LucideReact || {};
-      const FallbackIcon = function(props) {
-        return window.React.createElement('svg', Object.assign({
-          viewBox: '0 0 24 24',
-          width: 24,
-          height: 24,
-          fill: 'none',
-          stroke: 'currentColor',
-          strokeWidth: 2,
-          strokeLinecap: 'round',
-          strokeLinejoin: 'round'
-        }, props), window.React.createElement('circle', { cx: 12, cy: 12, r: 9 }));
-      };
-      const safeLucide = typeof Proxy !== 'undefined'
-        ? new Proxy(rawLucide, {
-            get(target, prop) {
-              if (prop in target) return target[prop];
-              if (typeof prop === 'string' && /^[A-Z]/.test(prop)) {
-                console.warn('[WebForge] Unknown lucide-react icon "' + prop + '" — using fallback icon.');
-                return FallbackIcon;
-              }
-              return undefined;
-            }
-          })
-        : rawLucide;
-
-      class PreviewErrorBoundary extends window.React.Component {
+      class PreviewErrorBoundary extends SafeReact.Component {
         constructor(props) {
           super(props);
           this.state = { error: null };
         }
         static getDerivedStateFromError(error) {
-          return { error };
+          return { error: error };
         }
         componentDidCatch(error, info) {
           renderError(
@@ -542,11 +594,16 @@ export class PreviewManager {
       for (const path in files) {
         if (/\\.(jsx?|tsx?)$/i.test(path)) {
           try {
-            const isTs = /\\.tsx?$/i.test(path);
-            const presets = isTs ? ['react', 'env', 'typescript'] : ['react', 'env'];
-            const compiled = Babel.transform(files[path], {
+            const cleaned = String(files[path] || '')
+              .replace(/^\\s*['"]use client['"];?\\s*$/gm, '')
+              .replace(/^\\s*['"]use server['"];?\\s*$/gm, '');
+            const compiled = window.Babel.transform(cleaned, {
               filename: path,
-              presets: presets
+              presets: [
+                ['env', { modules: 'commonjs' }],
+                ['react', { runtime: 'classic' }],
+                ['typescript', { isTSX: true, allExtensions: true }]
+              ]
             }).code;
             modules[path] = { code: compiled };
           } catch (err) {
@@ -564,14 +621,14 @@ export class PreviewManager {
             'src/' + rest + '.jsx', 'src/' + rest + '.js', 'src/' + rest + '.json',
             'src/' + rest + '.css', 'src/' + rest + '/index.tsx', 'src/' + rest + '/index.ts',
             'src/' + rest + '/index.jsx', 'src/' + rest + '/index.js',
-            rest, rest + '.jsx', rest + '.js', rest + '.tsx', rest + '.ts'
+            rest, rest + '.tsx', rest + '.ts', rest + '.jsx', rest + '.js'
           ];
           for (const c of candidates) {
             if (files[c] !== undefined) return c;
           }
-          return 'src/' + rest;
+          return null;
         }
-        if (!importPath.startsWith('.')) return importPath;
+        if (!importPath.startsWith('.')) return null;
         const parts = currentPath.split('/');
         parts.pop();
         const importParts = importPath.split('/');
@@ -595,50 +652,93 @@ export class PreviewManager {
         return resolved;
       }
 
+      function isShimmedAliasPath(importPath) {
+        return (
+          importPath === '@/lib/utils' ||
+          importPath === '@/lib/cn' ||
+          importPath.startsWith('@/components/ui/') ||
+          importPath.startsWith('@/components/base-ui/') ||
+          importPath.startsWith('@/components/watermelon/') ||
+          importPath.startsWith('@/assets/') ||
+          importPath.startsWith('@/hooks/')
+        );
+      }
+
+      let didMountRoot = false;
+
+      function resolveComponentExport(mod) {
+        if (!mod) return null;
+        if (typeof mod === 'function') return mod;
+        if (typeof mod.default === 'function') return mod.default;
+        if (mod.default && typeof mod.default === 'object' && mod.default.$$typeof) return mod.default;
+        if (typeof mod.App === 'function') return mod.App;
+        const keys = Object.keys(mod);
+        for (let k = 0; k < keys.length; k++) {
+          const name = keys[k];
+          if (/^[A-Z]/.test(name) && typeof mod[name] === 'function') {
+            return mod[name];
+          }
+        }
+        return null;
+      }
+
+      function hasVisibleRootContent() {
+        const rootEl = document.getElementById('root');
+        if (!rootEl) return false;
+        if (rootEl.children && rootEl.children.length > 0) return true;
+        if ((rootEl.textContent || '').trim().length > 0) return true;
+        if (rootEl.querySelector('svg, canvas, img, iframe, video')) return true;
+        return false;
+      }
+
       function customRequire(currentPath) {
         return function(importPath) {
-          if (importPath === 'react') return window.React;
+          if (importPath === 'react') {
+            return Object.assign({ __esModule: true, default: SafeReact }, SafeReact);
+          }
           if (importPath === 'react-dom' || importPath === 'react-dom/client') {
-            return {
-              createRoot: (el) => ({
-                render: (component) => {
-                  const root = window.ReactDOM.createRoot(el);
-                  root.render(window.React.createElement(PreviewErrorBoundary, null, component));
-                }
-              })
+            const wrapped = {
+              createRoot: function(el) {
+                return {
+                  render: function(component) {
+                    didMountRoot = true;
+                    const root = window.ReactDOM.createRoot(el || document.getElementById('root'));
+                    root.render(SafeReact.createElement(PreviewErrorBoundary, null, component));
+                  }
+                };
+              },
+              render: function(component, el) {
+                didMountRoot = true;
+                const root = window.ReactDOM.createRoot(el || document.getElementById('root'));
+                root.render(SafeReact.createElement(PreviewErrorBoundary, null, component));
+              }
             };
-          }
-          if (importPath === 'lucide-react') return safeLucide;
-          if (importPath === 'gsap') {
-            const g = window.gsap || {
-              registerPlugin() {},
-              context(fn) { try { fn?.(); } catch {} return { revert() {} }; },
-              from() {}, to() {}, fromTo() {}, set() {}, timeline() { return { from() { return this; }, to() { return this; }, fromTo() { return this; }, kill() {} }; },
-            };
-            return { __esModule: true, default: g, gsap: g };
-          }
-          if (importPath === 'gsap/ScrollTrigger') {
-            const st = window.ScrollTrigger || { refresh() {}, getAll() { return []; } };
-            return { __esModule: true, default: st, ScrollTrigger: st };
+            return Object.assign({ __esModule: true, default: wrapped }, window.ReactDOM, wrapped);
           }
 
-          const resolved = resolvePath(currentPath, importPath);
-          if (cache[resolved]) return cache[resolved].exports;
+          const isRelative = importPath.startsWith('./') || importPath.startsWith('../');
+          const isAlias = importPath.startsWith('@/');
+          const resolved = (isRelative || isAlias) ? resolvePath(currentPath, importPath) : null;
 
-          if (resolved.endsWith('.json') && files[resolved] !== undefined) {
+          if (resolved && cache[resolved]) return cache[resolved].exports;
+
+          if (resolved && resolved.endsWith('.json') && files[resolved] !== undefined) {
             const parsed = JSON.parse(files[resolved]);
             cache[resolved] = { exports: parsed };
             return parsed;
           }
 
-          if (resolved.endsWith('.css')) {
-            const inlineLocalCss = (cssPath, seen = new Set()) => {
+          if (resolved && resolved.endsWith('.css') && files[resolved] !== undefined) {
+            const inlineLocalCss = function(cssPath, seen) {
+              seen = seen || new Set();
               if (seen.has(cssPath)) return '';
               seen.add(cssPath);
-              const raw = files[cssPath] || '';
-              return raw.replace(/@import\\s+(?:url\\()?['"](\\.\\.?\\/[^'"]+)['"]\\)?\\s*;?/g, (m, rel) => {
+              const raw = String(files[cssPath] || '')
+                .replace(/^\\s*@import\\s+(?:url\\()?['"]tailwindcss(?:\\/[^'"]*)?['"]\\)?\\s*;?\\s*$/gim, '')
+                .replace(/^\\s*@tailwind\\s+[a-z-]+\\s*;?\\s*$/gim, '');
+              return raw.replace(/@import\\s+(?:url\\()?['"](\\.\\.?\\/[^'"]+)['"]\\)?\\s*;?/g, function(_m, rel) {
                 const target = resolvePath(cssPath, rel);
-                return files[target] !== undefined ? inlineLocalCss(target, seen) : '';
+                return target && files[target] !== undefined ? inlineLocalCss(target, seen) : '';
               });
             };
             const cssContent = inlineLocalCss(resolved);
@@ -653,28 +753,61 @@ export class PreviewManager {
             return {};
           }
 
-          if (!modules[resolved]) {
-            throw new Error('Module not found: "' + importPath + '" (resolved to "' + resolved + '")');
+          if (resolved && modules[resolved]) {
+            const module = { exports: {} };
+            cache[resolved] = module;
+            try {
+              const runFn = new Function('require', 'module', 'exports', 'React', 'cn', modules[resolved].code);
+              runFn(customRequire(resolved), module, module.exports, SafeReact, shims.cn);
+            } catch (err) {
+              renderError('Runtime Execution Error in ' + resolved, err.stack || err.message);
+              throw err;
+            }
+            if (module.exports && typeof module.exports === 'object' && module.exports.default === undefined) {
+              const stem = resolved.split('/').pop().replace(/\.[^.]+$/, '');
+              if (stem && typeof module.exports[stem] === 'function') {
+                module.exports.default = module.exports[stem];
+              } else if (resolved === 'src/App.jsx' || resolved === 'src/App.tsx') {
+                const fallbackComp = resolveComponentExport(module.exports);
+                if (fallbackComp) module.exports.default = fallbackComp;
+              }
+            }
+            return module.exports;
           }
 
-          const module = { exports: {} };
-          cache[resolved] = module;
-
-          try {
-            const runFn = new Function('require', 'module', 'exports', modules[resolved].code);
-            runFn(customRequire(resolved), module, module.exports);
-          } catch (err) {
-            renderError('Runtime Execution Error in ' + resolved, err.stack || err.message);
-            throw err;
+          // Bare npm packages (framer-motion, motion/react, lucide-react, clsx, tailwind-merge, cva, @radix-ui/*, recharts, next/*, sonner, etc.)
+          // and standard shimmed aliases (@/lib/utils, @/components/ui/*, @/hooks/*)
+          if (!isRelative && (!isAlias || isShimmedAliasPath(importPath))) {
+            return shims.resolveShimModule(importPath);
           }
 
-          return module.exports;
+          // Missing relative CSS import is harmless if skipped; missing JS/JSX/TSX relative file is a real error
+          if (/\\.(css|scss|sass|less)$/i.test(importPath)) {
+            return {};
+          }
+
+          throw new Error('Module not found: "' + importPath + '"' + (resolved ? ' (resolved to "' + resolved + '")' : ''));
         };
+      }
+
+      let triedAppFallback = false;
+      function tryMountAppFallback() {
+        if (triedAppFallback) return false;
+        triedAppFallback = true;
+        const appEntry = ['src/App.tsx', 'src/App.jsx'].find(function(p) { return !!files[p]; });
+        if (!appEntry) return false;
+        const appMod = customRequire(appEntry)('./' + appEntry.split('/').pop());
+        const Comp = resolveComponentExport(appMod);
+        if (!Comp) return false;
+        didMountRoot = true;
+        const root = window.ReactDOM.createRoot(document.getElementById('root'));
+        root.render(SafeReact.createElement(PreviewErrorBoundary, null, SafeReact.createElement(Comp)));
+        return true;
       }
 
       try {
         const entryCandidates = ['src/main.tsx', 'src/main.jsx', 'src/index.tsx', 'src/index.jsx', 'src/App.tsx', 'src/App.jsx'];
-        const entry = entryCandidates.find(p => !!files[p]) || null;
+        const entry = entryCandidates.find(function(p) { return !!files[p]; }) || null;
 
         if (!entry) {
           renderError('Entry Point Missing', 'Could not locate App entry mounting file (e.g. src/main.jsx or src/App.jsx)');
@@ -683,15 +816,45 @@ export class PreviewManager {
 
         const req = customRequire(entry);
         const mod = req('./' + entry.split('/').pop());
-        if ((entry === 'src/App.jsx' || entry === 'src/App.tsx') && mod && (mod.default || typeof mod === 'function')) {
-          const Comp = mod.default || mod;
-          const root = window.ReactDOM.createRoot(document.getElementById('root'));
-          root.render(window.React.createElement(PreviewErrorBoundary, null, window.React.createElement(Comp)));
+
+        if (entry === 'src/App.jsx' || entry === 'src/App.tsx') {
+          triedAppFallback = true;
+          const Comp = resolveComponentExport(mod);
+          if (Comp) {
+            didMountRoot = true;
+            const root = window.ReactDOM.createRoot(document.getElementById('root'));
+            root.render(SafeReact.createElement(PreviewErrorBoundary, null, SafeReact.createElement(Comp)));
+          }
+        } else if (!hadError && !didMountRoot) {
+          tryMountAppFallback();
         }
 
-        if (!hadError) {
-          try { window.parent.postMessage({ type: 'preview-success' }, '*'); } catch (e) {}
-        }
+        // Post-Mount Blank-Screen Guard: verify #root actually rendered visible content before reporting preview-success
+        window.setTimeout(function() {
+          if (hadError) return;
+          if (hasVisibleRootContent()) {
+            try { window.parent.postMessage({ type: 'preview-success' }, '*'); } catch (e) {}
+            return;
+          }
+          if (!triedAppFallback && tryMountAppFallback()) {
+            window.setTimeout(function() {
+              if (hadError) return;
+              if (hasVisibleRootContent()) {
+                try { window.parent.postMessage({ type: 'preview-success' }, '*'); } catch (e) {}
+              } else {
+                renderError(
+                  'Empty Render Output',
+                  'The generated app compiled without throwing, but rendered no visible content into #root. Ensure src/App.jsx exports a valid React component returning visible JSX.'
+                );
+              }
+            }, 140);
+            return;
+          }
+          renderError(
+            'Empty Render Output',
+            'The generated app compiled without throwing, but rendered no visible content into #root. Ensure src/App.jsx exports a valid React component returning visible JSX.'
+          );
+        }, 180);
       } catch (err) {
         console.error(err);
         renderError('Bootstrap Error', err.stack || err.message);
@@ -711,8 +874,10 @@ export class PreviewManager {
 <script>
   (function() {
     let hadError = false;
+    var FALLBACK_IMG_SVG = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 200'%3E%3Crect width='320' height='200' fill='%23111827'/%3E%3Ccircle cx='240' cy='64' r='48' fill='%2310B981' fill-opacity='0.22'/%3E%3Crect x='24' y='132' width='136' height='10' rx='5' fill='%23fff' fill-opacity='0.18'/%3E%3Crect x='24' y='152' width='84' height='8' rx='4' fill='%23fff' fill-opacity='0.1'/%3E%3C/svg%3E";
     ${bridge}
     window.addEventListener('error', function(err) {
+      if (!err || !err.message) return;
       hadError = true;
       window.parent.postMessage({
         type: 'preview-error',
@@ -731,15 +896,19 @@ export class PreviewManager {
       }, '*');
     });
     document.addEventListener('error', function(err) {
-      const target = err.target;
-      if (!target || target === window) return;
-      const src = target.src || target.href || '';
+      var target = err && err.target;
+      if (!target || target === window || !target.tagName) return;
+      var tag = String(target.tagName).toLowerCase();
+      var src = target.src || target.href || '';
+      if (tag === 'img') {
+        if (target.dataset && target.dataset.wfImgFallback) return;
+        if (target.dataset) target.dataset.wfImgFallback = '1';
+        target.src = FALLBACK_IMG_SVG;
+        console.warn('[WebForge] Image failed to load (replaced with fallback):', src);
+        return;
+      }
       if (src) {
-        hadError = true;
-        window.parent.postMessage({
-          type: 'preview-error',
-          error: { title: 'Resource Load Error', message: target.tagName.toLowerCase() + ' failed to load: ' + src, stack: '' }
-        }, '*');
+        console.warn('[WebForge] Non-fatal ' + tag + ' load warning:', src);
       }
     }, true);
     window.addEventListener('load', function() {

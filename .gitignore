@@ -42,3 +42,7 @@ venv/
 *.tmp
 *.bak
 .DS_Store
+
+# WebForge v2 local disk storage (session logs, checkpoints, reasoning blobs)
+.webforge-data/
+.playwright-cli/

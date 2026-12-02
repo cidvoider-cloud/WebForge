@@ -25,6 +25,18 @@
       "sha256": "7acf405141ca9e611b6d40aeef52071432d5f387cf906fc3556fb9f0b1a28601"
     }
   },
+  "v2RuntimeAssets": {
+    "esbuild-wasm-js": {
+      "version": "0.25.0",
+      "path": "/vendor/preview-kit/esbuild-wasm/browser.min.js",
+      "sha256": "29b66dbefb54e9717d33ce2ca62166ed172b44bf4ea70737db2804eb79ab9ee1"
+    },
+    "esbuild-wasm-binary": {
+      "version": "0.25.0",
+      "path": "/vendor/preview-kit/esbuild-wasm/esbuild.wasm",
+      "sha256": "92303a29c9d60620a756925939bbb0f60800fa1eed14a29f93b8a3e9394ac0b9"
+    }
+  },
   "packages": {
     "react": "18.3.1",
     "react-dom": "18.3.1",

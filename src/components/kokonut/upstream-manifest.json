@@ -1,0 +1,111 @@
+{
+  "source": "https://kokonutui.com/r/<slug>.json",
+  "license": "MIT",
+  "fetchedAt": "2026-11-29",
+  "files": {
+    "src/components/kokonut/ai-prompt.tsx": {
+      "slug": "ai-prompt",
+      "upstreamUrl": "https://kokonutui.com/r/ai-prompt.json",
+      "upstreamPath": "/components/kokonutui/ai-prompt.tsx",
+      "bytes": 39436,
+      "sha256": "6032d024d78fdb576980c5609f7c3044722457ed84266d671beaceb151335187",
+      "licenseHeaderUpstream": true
+    },
+    "src/hooks/use-auto-resize-textarea.ts": {
+      "slug": "ai-prompt",
+      "upstreamUrl": "https://kokonutui.com/r/ai-prompt.json",
+      "upstreamPath": "/hooks/use-auto-resize-textarea.ts",
+      "bytes": 1525,
+      "sha256": "bac81f730e6c3ce4bcc773366219ecf469a49ce29638f66647d4d3606bd26959",
+      "licenseHeaderUpstream": false
+    },
+    "src/components/kokonut/ai-model-selector.tsx": {
+      "slug": "ai-model-selector",
+      "upstreamUrl": "https://kokonutui.com/r/ai-model-selector.json",
+      "upstreamPath": "/components/kokonutui/ai-model-selector.tsx",
+      "bytes": 20002,
+      "sha256": "32f65b57b308fd14fd9d68a691e5324084e5ff92d3e43cd49c3a5681b77e080a",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-context-meter.tsx": {
+      "slug": "ai-context-meter",
+      "upstreamUrl": "https://kokonutui.com/r/ai-context-meter.json",
+      "upstreamPath": "/components/kokonutui/ai-context-meter.tsx",
+      "bytes": 17629,
+      "sha256": "06cdaad11aa356fa9116f9013bc45393eb5edc7a946a68dc6455d85abe062a2e",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-loading.tsx": {
+      "slug": "ai-loading",
+      "upstreamUrl": "https://kokonutui.com/r/ai-loading.json",
+      "upstreamPath": "/components/kokonutui/ai-loading.tsx",
+      "bytes": 17440,
+      "sha256": "edaac5ca12f7294a1d27c1cbafc0a2ea5511e98886ed734e3dfe90da2a3166aa",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-text-loading.tsx": {
+      "slug": "ai-text-loading",
+      "upstreamUrl": "https://kokonutui.com/r/ai-text-loading.json",
+      "upstreamPath": "/components/kokonutui/ai-text-loading.tsx",
+      "bytes": 4826,
+      "sha256": "cb7d45e671cb4fd8e5051ec394af45ba0186fa0fa0506b2f1611f8be682d9f21",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-tool-calls.tsx": {
+      "slug": "ai-tool-calls",
+      "upstreamUrl": "https://kokonutui.com/r/ai-tool-calls.json",
+      "upstreamPath": "/components/kokonutui/ai-tool-calls.tsx",
+      "bytes": 18205,
+      "sha256": "e7c3a463721285df5f00f1f5314eb0f65df076f67410fb001665d184363f3d2a",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-tool-approval.tsx": {
+      "slug": "ai-tool-approval",
+      "upstreamUrl": "https://kokonutui.com/r/ai-tool-approval.json",
+      "upstreamPath": "/components/kokonutui/ai-tool-approval.tsx",
+      "bytes": 25522,
+      "sha256": "3474f40fb79bedc5702803a26a2ebfb1e9f59cf1dc7416246ccb68d11ae3db16",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-connect.tsx": {
+      "slug": "ai-connect",
+      "upstreamUrl": "https://kokonutui.com/r/ai-connect.json",
+      "upstreamPath": "/components/kokonutui/ai-connect.tsx",
+      "bytes": 23187,
+      "sha256": "71d993a86e141ebef48419f2d365b2c737f6cdfab4a722ef4f561516ae1b2fe7",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-message-queue.tsx": {
+      "slug": "ai-message-queue",
+      "upstreamUrl": "https://kokonutui.com/r/ai-message-queue.json",
+      "upstreamPath": "/components/kokonutui/ai-message-queue.tsx",
+      "bytes": 32268,
+      "sha256": "4f05759fd860607acba5267336c939436721aae337681d2f44237729981f8623",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-attachment.tsx": {
+      "slug": "ai-attachment",
+      "upstreamUrl": "https://kokonutui.com/r/ai-attachment.json",
+      "upstreamPath": "/components/kokonutui/ai-attachment.tsx",
+      "bytes": 17570,
+      "sha256": "eed458d089e8f04485934673e9c317f238131fbeb9854ef22d3b9ce9a4c8ee10",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-diff-review.tsx": {
+      "slug": "ai-diff-review",
+      "upstreamUrl": "https://kokonutui.com/r/ai-diff-review.json",
+      "upstreamPath": "/components/kokonutui/ai-diff-review.tsx",
+      "bytes": 25689,
+      "sha256": "ff241916675c5227760cb2eb4a67d15a2a07f0c45767ae2c599f37cf5fa19f02",
+      "licenseHeaderUpstream": true
+    },
+    "src/components/kokonut/ai-voice.tsx": {
+      "slug": "ai-voice",
+      "upstreamUrl": "https://kokonutui.com/r/ai-voice.json",
+      "upstreamPath": "/components/kokonutui/ai-voice.tsx",
+      "bytes": 20743,
+      "sha256": "d6e0116f73b932cb63b2da938b4d23f42f9348817752d5ed3ce235deecba3be4",
+      "licenseHeaderUpstream": true
+    }
+  }
+}

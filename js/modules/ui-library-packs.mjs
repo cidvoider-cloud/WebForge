@@ -408,17 +408,32 @@ export function Navbar({ brand = 'Studio', links = [], ctaLabel = 'Get Started',
     <header className="wf-ui-nav">
       <a href="#top" className="wf-ui-brand" style={{ textDecoration: 'none' }}>{brand}</a>
       <nav className="wf-ui-nav-links" aria-label="Primary">
-        {links.map((link) => (
-          <a key={link.label} href={link.href || '#'} style={{ color: 'inherit', textDecoration: 'none' }}>
-            {link.label}
-          </a>
-        ))}
+        {links.map((link, idx) => {
+          const label = typeof link === 'string' ? link : (link?.label || link?.name || link?.title || '');
+          const href = typeof link === 'string' ? '#' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-') : (link?.href || '#');
+          return (
+            <a key={label || idx} href={href} style={{ color: 'inherit', textDecoration: 'none' }}>
+              {label}
+            </a>
+          );
+        })}
       </nav>
       {ctaLabel && (
         <Button variant="primary" size="sm" onClick={onCtaClick}>{ctaLabel}</Button>
       )}
     </header>
   );
+}
+
+function renderHeroAction(action, variant) {
+  if (!action) return null;
+  if (React.isValidElement(action)) return action;
+  if (typeof action === 'string') return <Button variant={variant}>{action}</Button>;
+  if (typeof action === 'object') {
+    const label = action.label || action.text || action.title || 'Continue';
+    return <Button variant={variant} onClick={action.onClick}>{label}</Button>;
+  }
+  return null;
 }
 
 export function HeroShell({ kicker, title, subtitle, primaryAction, secondaryAction, children }) {
@@ -429,12 +444,8 @@ export function HeroShell({ kicker, title, subtitle, primaryAction, secondaryAct
       {subtitle && <p className="wf-ui-muted" style={{ maxWidth: '58ch', marginTop: 12 }}>{subtitle}</p>}
       {(primaryAction || secondaryAction) && (
         <div className="wf-ui-row" style={{ marginTop: 22 }}>
-          {primaryAction && (
-            <Button variant="primary" onClick={primaryAction.onClick}>{primaryAction.label}</Button>
-          )}
-          {secondaryAction && (
-            <Button variant="secondary" onClick={secondaryAction.onClick}>{secondaryAction.label}</Button>
-          )}
+          {renderHeroAction(primaryAction, 'primary')}
+          {renderHeroAction(secondaryAction, 'secondary')}
         </div>
       )}
       {children}
@@ -466,18 +477,20 @@ export function Input({ label, id, className = '', ...props }) {
 export function Tabs({ items = [], value, onChange }) {
   return (
     <div className="wf-ui-tabs" role="tablist">
-      {items.map((item) => {
-        const active = item.id === value;
+      {items.map((item, idx) => {
+        const id = typeof item === 'string' ? item : (item?.id ?? String(idx));
+        const label = typeof item === 'string' ? item : (item?.label || item?.title || id);
+        const active = id === value;
         return (
           <button
-            key={item.id}
+            key={id}
             type="button"
             role="tab"
             aria-selected={active}
             className={\`wf-ui-tab \${active ? 'active' : ''}\`}
-            onClick={() => onChange?.(item.id)}
+            onClick={() => onChange?.(id)}
           >
-            {item.label}
+            {label}
           </button>
         );
       })}
@@ -521,24 +534,34 @@ export function MetricTile({ label, value, delta }) {
 }
 
 export function DataTable({ columns = [], rows = [] }) {
+  const normCols = columns.map((col, idx) =>
+    typeof col === 'string'
+      ? { key: String(idx), label: col }
+      : { key: col?.key || col?.accessor || String(idx), label: col?.label || col?.header || col?.key || '' }
+  );
   return (
     <div className="wf-ui-table-wrap">
       <table className="wf-ui-table">
         <thead>
           <tr>
-            {columns.map((col, idx) => (
-              <th key={col} style={idx === columns.length - 1 ? { textAlign: 'right' } : undefined}>{col}</th>
+            {normCols.map((col, idx) => (
+              <th key={col.key + idx} style={idx === normCols.length - 1 ? { textAlign: 'right' } : undefined}>{col.label}</th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, rIdx) => (
-            <tr key={rIdx}>
-              {row.map((cell, cIdx) => (
-                <td key={cIdx} style={cIdx === row.length - 1 ? { textAlign: 'right' } : undefined}>{cell}</td>
-              ))}
-            </tr>
-          ))}
+          {rows.map((row, rIdx) => {
+            const cells = Array.isArray(row)
+              ? row
+              : normCols.map((c) => (row && typeof row === 'object' ? row[c.key] ?? '' : ''));
+            return (
+              <tr key={rIdx}>
+                {cells.map((cell, cIdx) => (
+                  <td key={cIdx} style={cIdx === cells.length - 1 ? { textAlign: 'right' } : undefined}>{cell}</td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -551,7 +574,7 @@ export function PricingCard({ name, price, cadence = '/ mo', highlighted = false
       <div className="wf-ui-meta">{name}{highlighted ? ' · Recommended' : ''}</div>
       <div className="wf-ui-price"><strong>{price}</strong><span>{cadence}</span></div>
       <ul style={{ listStyle: 'none', padding: 0, margin: '12px 0 16px', display: 'grid', gap: 6 }}>
-        {features.map((f) => <li key={f} className="wf-ui-muted">✓ {f}</li>)}
+        {features.map((f, idx) => <li key={idx} className="wf-ui-muted">✓ {f}</li>)}
       </ul>
       <Button variant={highlighted ? 'primary' : 'secondary'} style={{ width: '100%' }} onClick={onSelect}>
         {ctaLabel}
@@ -574,9 +597,11 @@ export function Accordion({ items = [] }) {
   return (
     <div className="wf-ui-accordion">
       {items.map((item, idx) => {
+        const q = item?.q || item?.question || item?.title || '';
+        const a = item?.a || item?.answer || item?.content || '';
         const isOpen = openIndex === idx;
         return (
-          <div key={item.q} className={\`wf-ui-acc-item \${isOpen ? 'open' : ''}\`}>
+          <div key={q || idx} className={\`wf-ui-acc-item \${isOpen ? 'open' : ''}\`}>
             <button
               type="button"
               className="wf-ui-acc-head"
@@ -584,10 +609,10 @@ export function Accordion({ items = [] }) {
               onClick={() => setOpenIndex(isOpen ? -1 : idx)}
               aria-expanded={isOpen}
             >
-              <span>{item.q}</span>
+              <span>{q}</span>
               <span>{isOpen ? '−' : '+'}</span>
             </button>
-            {isOpen && <div className="wf-ui-acc-body">{item.a}</div>}
+            {isOpen && <div className="wf-ui-acc-body">{a}</div>}
           </div>
         );
       })}
@@ -596,10 +621,17 @@ export function Accordion({ items = [] }) {
 }
 
 export function SiteFooter({ brand = 'Studio', links = [], copyright = '' }) {
+  const linkLabels = links
+    .map((l) => (typeof l === 'string' ? l : (l?.label || l?.name || l?.title || '')))
+    .filter(Boolean);
   return (
     <footer className="wf-ui-footer">
       <span className="wf-ui-brand">{brand}</span>
-      <span className="wf-ui-meta">{links.join(' · ')}{copyright ? \` · \${copyright}\` : ''}</span>
+      <span className="wf-ui-meta">
+        {linkLabels.join(' · ')}
+        {linkLabels.length && copyright ? ' · ' : ''}
+        {copyright}
+      </span>
     </footer>
   );
 }

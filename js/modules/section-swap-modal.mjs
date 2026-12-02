@@ -547,30 +547,32 @@ export class SectionSwapModalController {
       targetLabel = sel.label || sel.tag;
     }
 
-    const prompt = buildSectionSwapPrompt({
-      targetSlot: this.activeSlot,
-      targetLabel,
-      domContext,
-      candidate: hydrated,
-      adherence: this.adherence,
-      customNotes: note,
-    });
+    const slotLabel = CORE_SECTION_SLOTS.find((s) => s.id === this.activeSlot)?.label || this.activeSlot || 'selected';
+    const userSummary = [
+      `Replace the ${targetLabel || slotLabel} section with "${hydrated.name}" from ${hydrated.libraryName}.`,
+      note ? `Additional instructions: ${note}` : '',
+    ].filter(Boolean).join(' ');
 
     if (applyBtn) applyBtn.disabled = false;
-    if (!prompt) return;
 
     const modal = document.getElementById('sectionSwapModal');
     closeDialogFast(modal, {
       onClosed: () => {
         this.studio.preview?.clearSelectedElement?.();
-        const input = document.getElementById('chatInput');
-        if (input) {
-          input.value = prompt;
-          this.studio.autoGrow?.(input);
-          input.focus();
-        }
-        this.studio.showToast(`Swapping section with "${hydrated.name}" (${hydrated.libraryName})…`);
-        requestAnimationFrame(() => this.studio.sendChatMessage());
+        this.studio.showToast(`Injecting "${hydrated.name}" verbatim and wiring into app…`);
+        requestAnimationFrame(() =>
+          this.studio.sendChatMessage({
+            customUserMessage: userSummary,
+            swapCandidate: hydrated,
+            swapOptions: {
+              targetSlot: this.activeSlot,
+              targetLabel,
+              domContext,
+              adherence: this.adherence,
+              customNotes: note,
+            },
+          })
+        );
       },
     });
   }

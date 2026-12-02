@@ -305,8 +305,9 @@ export function syncSlidingTabIndicator(containerEl, activeSelector = '.active')
   const tRect = activeTab.getBoundingClientRect();
   if (!cRect.width || !tRect.width) return;
 
-  const offsetX = Math.round(tRect.left - cRect.left);
-  const offsetY = Math.round(tRect.top - cRect.top);
+  const sameParent = activeTab.offsetParent === containerEl;
+  const offsetX = sameParent ? Math.round(activeTab.offsetLeft) : Math.round(tRect.left - cRect.left);
+  const offsetY = sameParent ? Math.round(activeTab.offsetTop) : Math.round(tRect.top - cRect.top);
   glider.style.opacity = '1';
   glider.style.width = `${Math.round(tRect.width)}px`;
   glider.style.height = `${Math.round(tRect.height)}px`;

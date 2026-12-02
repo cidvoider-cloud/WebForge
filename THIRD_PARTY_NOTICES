@@ -1,0 +1,73 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+WebForge incorporates or adapts open-source components and interaction patterns
+subject to the licenses below.
+
+================================================================================
+1. Kokonut UI (https://kokonutui.com)
+   License: MIT License
+   Copyright (c) Kokonut Labs / Dorian Baffier
+   Usage: Verbatim upstream AI components vendored into `src/components/kokonut/`
+   (`ai-prompt.tsx`, `ai-model-selector.tsx`, `ai-context-meter.tsx`,
+   `ai-loading.tsx`, `ai-text-loading.tsx`, `ai-tool-calls.tsx`,
+   `ai-tool-approval.tsx`, `ai-connect.tsx`, `ai-message-queue.tsx`,
+   `ai-attachment.tsx`, `ai-diff-review.tsx`, `ai-voice.tsx`) and
+   `src/hooks/use-auto-resize-textarea.ts`, tracked in
+   `src/components/kokonut/upstream-manifest.json`, plus legacy interaction
+   patterns (`src/components/chat/vendor/kokonut/patterns.mjs`) and offline
+   component index metadata (`data/kokonut-ui-index.json`).
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+2. esbuild / esbuild-wasm (https://esbuild.github.io)
+   License: MIT License
+   Copyright (c) Evan Wallace
+   Usage: Offline JavaScript/JSX/TS/TSX syntax checking and bundling
+   (`esbuild@0.25.0`, `vendor/preview-kit/esbuild-wasm/`).
+
+================================================================================
+3. Lucide Icons / lucide-react (https://lucide.dev)
+   License: ISC License
+   Copyright (c) Lucide Contributors
+   Usage: Offline local icon runtime (`vendor/preview-kit/`, `lucide-react`).
+
+================================================================================
+4. React & ReactDOM (https://react.dev)
+   License: MIT License
+   Copyright (c) Meta Platforms, Inc. and affiliates.
+   Usage: Local offline bundle for WebForge editor UI surfaces and `/dev/editor`.
+
+================================================================================
+5. Motion (https://motion.dev)
+   License: MIT License
+   Copyright (c) Framer B.V.
+   Usage: Local offline animation runtime (`motion/react`) for Kokonut UI components.
+
+================================================================================
+6. Tailwind CSS (https://tailwindcss.com)
+   License: MIT License
+   Copyright (c) Tailwind Labs, Inc.
+   Usage: Build-time CSS compilation for WebForge editor UI surfaces (`dist/editor/editor-ui.css`).
+
+================================================================================
+7. Radix UI Dropdown Menu, clsx, tailwind-merge
+   License: MIT License
+   Usage: Accessible dropdown menu primitive (`@radix-ui/react-dropdown-menu`) and
+   class-merging utilities (`clsx`, `tailwind-merge`) required by Kokonut UI.

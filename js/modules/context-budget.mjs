@@ -52,12 +52,36 @@ export function isHtmlVfs(vfs = {}) {
   );
 }
 
-export function classifyRequestMode(message, hasUserAskedBefore, activeErrors = []) {
-  if (activeErrors.length || /\b(error|bug|broken|fix|not working|crash|compile|babel|runtime)\b/i.test(message)) {
+export function isStarterBoilerplateVfs(vfs = {}) {
+  if (!vfs || typeof vfs !== 'object') return false;
+  const appCode = String(vfs['src/App.jsx'] || vfs['src/App.tsx'] || '');
+  if (!appCode.trim()) return false;
+  return (
+    /WebForge App/i.test(appCode) &&
+    (/Clicked\s*\{count\}\s*times/i.test(appCode) || /React workspace compiling live/i.test(appCode))
+  );
+}
+
+const BUILD_ACTION_RE = /\b(build|rebuild|create|recreate|make|remake|generate|design|redesign|implement|code|write|rewrite|add|change|update|modify|adjust|tweak|improve|enhance|polish|style|convert|move|align|hide|show|remove|delete|replace|edit|restyle|swap|refactor|landing\s+page|website|homepage|hero|section|component|navbar|footer|testimonial|dashboard|app)\b/i;
+const GREETING_OR_CHECK_RE = /^(?:hi|hello|hey|yo|sup|hola|good\s+(?:morning|afternoon|evening)|ping|test(?:ing)?)(?:[\s,!?.:-]+(?:hi|hello|hey|there|world|strata|model|ai|bot|assistant|are\s+you\s+(?:there|working|connected|ready|online)|check(?:ing)?\s+(?:if\s+)?(?:everything|it|connection)\s+works?|can\s+you\s+hear\s+me|test(?:ing)?))*\s*[!?.]*$/i;
+
+export function classifyRequestMode(message, hasUserAskedBefore, activeErrors = [], options = {}) {
+  const clean = String(message || '').trim();
+  const isStarterVfs = Boolean(options?.isStarterVfs);
+  if (activeErrors.length || /\b(error|bug|broken|fix|not working|crash|compile|babel|runtime)\b/i.test(clean)) {
     return 'DEBUG';
   }
+  const hasBuildVerb = BUILD_ACTION_RE.test(clean);
+  if (
+    !hasBuildVerb &&
+    (GREETING_OR_CHECK_RE.test(clean) ||
+      /^(?:how\s+are\s+you|are\s+you\s+(?:working|connected|ready|there)|what\s+can\s+you\s+do|who\s+are\s+you|check\s+if\s+everything\s+works)\b/i.test(clean))
+  ) {
+    return 'DISCUSS';
+  }
   if (!hasUserAskedBefore) return 'BUILD';
-  if (/\b(add|change|update|remove|delete|fix|make|create|build|implement|replace|edit)\b/i.test(message)) {
+  if (isStarterVfs && hasBuildVerb) return 'BUILD';
+  if (/\b(add|change|update|modify|adjust|tweak|improve|enhance|polish|style|convert|move|align|hide|show|remove|delete|fix|make|remake|create|recreate|build|rebuild|design|redesign|write|rewrite|implement|replace|edit|restyle|swap|refactor)\b/i.test(clean)) {
     return 'EDIT';
   }
   return 'DISCUSS';
@@ -81,7 +105,14 @@ export function formatFileContext(entries) {
   return entries.map(([path, code]) => `### FILE: ${path}\n\`\`\`\n${code}\n\`\`\``).join('\n\n');
 }
 
-export function buildFileContext({ vfs = {}, message = '', mode = 'BUILD', activeFilePath = '', pinnedFiles = [] } = {}) {
+export function buildFileContext({
+  vfs = {},
+  message = '',
+  mode = 'BUILD',
+  activeFilePath = '',
+  pinnedFiles = [],
+  errorContext = '',
+} = {}) {
   const entries = Object.entries(vfs);
   const pinnedSet = new Set((pinnedFiles || []).filter((p) => vfs[p] !== undefined));
 
@@ -95,6 +126,7 @@ export function buildFileContext({ vfs = {}, message = '', mode = 'BUILD', activ
     return {
       contextText: formatFileContext(sorted),
       includedPaths: sorted.map(([p]) => p),
+      omittedPaths: [],
     };
   }
 
@@ -103,7 +135,25 @@ export function buildFileContext({ vfs = {}, message = '', mode = 'BUILD', activ
     if (p && vfs[p] !== undefined) important.add(p);
   });
 
-  const terms = new Set(String(message).toLowerCase().match(/[a-z0-9_-]{3,}/g) || []);
+  // Always keep verbatim-injected UI Library component files visible during EDIT & DEBUG turns
+  for (const path of Object.keys(vfs)) {
+    if (path.startsWith('src/components/library/')) {
+      important.add(path);
+    }
+  }
+
+  // Pull in any file explicitly cited in error diagnostics or user message
+  const combinedText = `${String(message || '')}\n${String(errorContext || '')}`;
+  const citedPaths = [...combinedText.matchAll(/\b((?:src\/)?[A-Za-z0-9_./-]+\.(?:jsx?|tsx?|css|html|json))\b/g)].map((m) => m[1]);
+  for (const cited of citedPaths) {
+    if (vfs[cited] !== undefined) {
+      important.add(cited);
+    } else if (vfs[`src/${cited}`] !== undefined) {
+      important.add(`src/${cited}`);
+    }
+  }
+
+  const terms = new Set(combinedText.toLowerCase().match(/[a-z0-9_-]{3,}/g) || []);
   for (const path of Object.keys(vfs)) {
     const haystack = path.toLowerCase();
     for (const term of terms) {
@@ -115,9 +165,11 @@ export function buildFileContext({ vfs = {}, message = '', mode = 'BUILD', activ
     .filter(([path]) => important.has(path))
     .sort(([a], [b]) => (pinnedSet.has(a) ? 0 : 1) - (pinnedSet.has(b) ? 0 : 1));
   const chosen = selected.length ? selected : entries.slice(0, 5);
+  const chosenSet = new Set(chosen.map(([p]) => p));
   return {
     contextText: formatFileContext(chosen),
     includedPaths: chosen.map(([p]) => p),
+    omittedPaths: entries.map(([p]) => p).filter((p) => !chosenSet.has(p)),
   };
 }
 
@@ -179,15 +231,30 @@ export function collectStaticProjectIssues(vfs = {}) {
     return candidates.some((c) => vfs[c] !== undefined);
   };
 
+  const isSandboxShimmedAlias = (spec) => {
+    const s = String(spec || '').trim();
+    return (
+      s === '@/lib/utils' ||
+      s === '@/lib/cn' ||
+      s.startsWith('@/components/ui/') ||
+      s.startsWith('@/components/base-ui/') ||
+      s.startsWith('@/components/watermelon/') ||
+      s.startsWith('@/assets/') ||
+      s.startsWith('@/hooks/')
+    );
+  };
+
   for (const [path, code] of Object.entries(vfs)) {
     if (!/\.(jsx?|tsx?)$/i.test(path)) continue;
     let match;
     const src = String(code || '');
     importRe.lastIndex = 0;
     while ((match = importRe.exec(src)) !== null) {
-      const resolved = resolveVfsImport(path, match[1]);
+      const spec = match[1];
+      if (isSandboxShimmedAlias(spec)) continue;
+      const resolved = resolveVfsImport(path, spec);
       if (resolved && !exists(resolved)) {
-        issues.push(`Broken import in ${path}: "${match[1]}" (file not found)`);
+        issues.push(`Broken import in ${path}: "${spec}" (file not found)`);
       }
     }
   }

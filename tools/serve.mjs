@@ -4,10 +4,23 @@
  * Usage: node tools/serve.mjs [port]
  */
 import http from 'http';
+import dns from 'dns';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { runKeylessWebSearch, discoverGitHubSkills, discoverGitHubUIComponents } from './search-engine.mjs';
+import { runWebSearch, ALLOWED_SEARCH_PROVIDERS, discoverGitHubSkills, discoverGitHubUIComponents } from './search-engine.mjs';
+import {
+  isHostedCloudEnv,
+  validateProxyTargetUrl,
+  sanitizeProxyForwardHeaders,
+  fetchUpstreamWithRetry,
+} from './provider-proxy.mjs';
+
+// Prefer IPv4 first so Cloudflare Quick Tunnels (*.trycloudflare.com) don't fail
+// on IPv6 AAAA records inside containers without IPv6 egress.
+if (typeof dns.setDefaultResultOrder === 'function') {
+  dns.setDefaultResultOrder('ipv4first');
+}
 import {
   DEFAULT_AI_QUEUE_REL_PATH,
   readAiQueueFile,
@@ -39,12 +52,15 @@ import {
 } from './preview-kit-store.mjs';
 import { normalizeComponentRecord, applyNormalizationAutoFix } from '../js/modules/ui-normalizer.mjs';
 import { buildInteractivePreviewSrcdoc } from '../js/modules/ui-preview-builder.mjs';
+import { createDiskStorageStore } from '../storage/disk-store.mjs';
+import { handleServerEsbuildCompile } from '../stacks/react-sandbox/server-compiler.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 const aiQueueFilePath = path.join(root, DEFAULT_AI_QUEUE_REL_PATH);
 const awesomeIndexPath = path.join(root, AWESOME_INDEX_REL_PATH);
 const awesomeCacheDir = path.join(root, AWESOME_CACHE_REL_DIR);
+const diskStorageV2 = createDiskStorageStore(root);
 const port = Number(process.argv[2] || process.env.PORT || 3000);
 
 const MIME = {
@@ -62,6 +78,7 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
   '.map': 'application/json',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
@@ -132,10 +149,124 @@ const server = http.createServer(async (req, res) => {
         webSearch: true,
         githubSkills: true,
         providerProxy: true,
+        storageV2: true,
+        esbuildV2: true,
         previewKit: kit.ok,
         watermelonRuntime: kit.watermelonRuntimeReady,
         version: '2.0',
       });
+    }
+
+    // ── WebForge v2 Offline Native esbuild Compile Endpoint (/api/v2/compile/esbuild) ──
+    if (pathname === '/api/v2/compile/esbuild') {
+      const method = (req.method || 'GET').toUpperCase();
+      if (method !== 'POST') {
+        return sendJson(res, 405, { error: 'Method not allowed' });
+      }
+      try {
+        const body = await readJsonBody(req, 6 * 1024 * 1024);
+        const result = await handleServerEsbuildCompile(body);
+        return sendJson(res, 200, result);
+      } catch (err) {
+        const msg = err?.message || 'esbuild compilation failed';
+        const status = msg.toLowerCase().includes('too large') || msg.toLowerCase().includes('exceeds')
+          ? 413
+          : (Number(err?.statusCode) || 400);
+        return sendJson(res, status, { ok: false, error: msg });
+      }
+    }
+
+    // ── WebForge v2 Disk-First Storage API (/api/v2/storage/*) ──
+    if (pathname.startsWith('/api/v2/storage')) {
+      const method = (req.method || 'GET').toUpperCase();
+      try {
+        if (pathname === '/api/v2/storage/health' && method === 'GET') {
+          return sendJson(res, 200, { ok: true, kind: 'disk-http', schemaVersion: 2 });
+        }
+
+        if (pathname === '/api/v2/storage/projects') {
+          if (method === 'GET') {
+            const projects = await diskStorageV2.listProjects();
+            return sendJson(res, 200, { ok: true, projects });
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req, 512 * 1024);
+            const project = await diskStorageV2.saveProjectMeta(body?.projectId, body?.meta || {});
+            return sendJson(res, 200, { ok: true, project });
+          }
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+
+        if (pathname === '/api/v2/storage/logs') {
+          if (method === 'GET') {
+            const projectId = (parsedUrl.searchParams.get('projectId') || '').trim();
+            const afterSeq = Number(parsedUrl.searchParams.get('afterSeq') || 0);
+            const limit = Number(parsedUrl.searchParams.get('limit') || 0);
+            const events = await diskStorageV2.readLogEvents(projectId, { afterSeq, limit });
+            return sendJson(res, 200, { ok: true, events });
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req, 512 * 1024);
+            const event = await diskStorageV2.appendLogEvent(body?.projectId, body?.event);
+            return sendJson(res, 201, { ok: true, event });
+          }
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+
+        if (pathname === '/api/v2/storage/blobs') {
+          if (method === 'GET') {
+            const projectId = (parsedUrl.searchParams.get('projectId') || '').trim();
+            const blobId = (parsedUrl.searchParams.get('blobId') || '').trim();
+            const text = await diskStorageV2.getReasoningBlob(projectId, blobId);
+            if (text === null) return sendJson(res, 404, { error: 'Blob not found' });
+            return sendJson(res, 200, { ok: true, blobId, text });
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req, 512 * 1024);
+            const meta = await diskStorageV2.putReasoningBlob(
+              body?.projectId,
+              body?.blobKeyHint || 'blob',
+              body?.text || ''
+            );
+            return sendJson(res, 201, { ok: true, ...meta });
+          }
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+
+        if (pathname === '/api/v2/storage/checkpoints/latest' && method === 'GET') {
+          const projectId = (parsedUrl.searchParams.get('projectId') || '').trim();
+          const checkpoint = await diskStorageV2.getLatestGreenCheckpoint(projectId);
+          return sendJson(res, 200, { ok: true, checkpoint });
+        }
+
+        if (pathname === '/api/v2/storage/checkpoints') {
+          if (method === 'GET') {
+            const projectId = (parsedUrl.searchParams.get('projectId') || '').trim();
+            const checkpointId = (parsedUrl.searchParams.get('checkpointId') || '').trim();
+            if (checkpointId) {
+              const checkpoint = await diskStorageV2.getGreenCheckpoint(projectId, checkpointId);
+              if (!checkpoint) return sendJson(res, 404, { error: 'Checkpoint not found' });
+              return sendJson(res, 200, { ok: true, checkpoint });
+            }
+            const checkpoints = await diskStorageV2.listGreenCheckpoints(projectId);
+            return sendJson(res, 200, { ok: true, checkpoints });
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req, 8 * 1024 * 1024);
+            const checkpoint = await diskStorageV2.saveGreenCheckpoint(body?.projectId, body?.checkpoint);
+            return sendJson(res, 201, { ok: true, checkpoint });
+          }
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+
+        return sendJson(res, 404, { error: 'Unknown storage v2 route' });
+      } catch (err) {
+        const msg = err?.message || 'Storage v2 operation failed';
+        const status = msg.toLowerCase().includes('too large')
+          ? 413
+          : (Number(err?.statusCode) || 400);
+        return sendJson(res, status, { error: msg, code: err?.code || 'STORAGE_ERROR' });
+      }
     }
 
     // ── Local AI Provider Proxy (fixes browser CORS for Strata, Ollama, Anthropic, etc.) ──
@@ -169,61 +300,51 @@ const server = http.createServer(async (req, res) => {
       }
 
       const targetUrlStr = String(payload.targetUrl || '').trim();
-      let targetUrl;
-      try {
-        targetUrl = new URL(targetUrlStr);
-      } catch {
-        return sendJson(res, 400, { error: 'Invalid targetUrl' });
+      const validation = validateProxyTargetUrl(targetUrlStr, { hostedEnv: isHostedCloudEnv() });
+      if (!validation.ok) {
+        return sendJson(res, validation.status, {
+          error: validation.error,
+          code: validation.code,
+        });
       }
-      if (!['http:', 'https:'].includes(targetUrl.protocol)) {
-        return sendJson(res, 400, { error: 'Only http:// and https:// endpoints are allowed' });
-      }
-      const hostLower = targetUrl.hostname.toLowerCase();
-      // Block cloud metadata SSRF targets while allowing localhost/LAN LLM runtimes & public APIs
-      if (
-        hostLower === '169.254.169.254' ||
-        hostLower.startsWith('169.254.') ||
-        hostLower === 'metadata.google.internal' ||
-        hostLower === 'metadata.goog'
-      ) {
-        return sendJson(res, 403, { error: 'Blocked metadata endpoint' });
-      }
+      const targetUrl = validation.url;
 
       const method = ['GET', 'POST', 'HEAD'].includes(String(payload.method || 'GET').toUpperCase())
         ? String(payload.method || 'GET').toUpperCase()
         : 'GET';
 
-      const fwdHeaders = {};
-      if (payload.headers && typeof payload.headers === 'object') {
-        const forbidden = new Set(['host', 'origin', 'referer', 'connection', 'content-length', 'transfer-encoding']);
-        for (const [k, v] of Object.entries(payload.headers)) {
-          if (!forbidden.has(k.toLowerCase()) && typeof v === 'string' && v.length <= 8192) {
-            fwdHeaders[k] = v;
-          }
-        }
-      }
+      const fwdHeaders = sanitizeProxyForwardHeaders(payload.headers, method);
 
       const upstreamAbort = new AbortController();
-      req.on('close', () => {
+      // Listen on res (not req) so completed POST body reads never trigger false aborts in Node 18+
+      res.on('close', () => {
         if (!res.writableEnded) upstreamAbort.abort();
       });
 
       try {
-        const upstreamRes = await fetch(targetUrl.toString(), {
-          method,
-          headers: fwdHeaders,
-          body: method === 'POST' && payload.body !== undefined
-            ? (typeof payload.body === 'string' ? payload.body : JSON.stringify(payload.body))
-            : undefined,
-          signal: upstreamAbort.signal,
-        });
+        const { response: upstreamRes } = await fetchUpstreamWithRetry(
+          targetUrl,
+          {
+            method,
+            headers: fwdHeaders,
+            body: method === 'POST' && payload.body !== undefined
+              ? (typeof payload.body === 'string' ? payload.body : JSON.stringify(payload.body))
+              : undefined,
+            signal: upstreamAbort.signal,
+          },
+          { maxAttempts: 3, baseDelayMs: 350, connectTimeoutMs: 15000 }
+        );
 
         const contentType = upstreamRes.headers.get('content-type') || 'application/json; charset=utf-8';
-        res.writeHead(upstreamRes.status, {
+        const responseHeaders = {
           'Content-Type': contentType,
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-cache, no-store',
           'X-Content-Type-Options': 'nosniff',
-        });
+        };
+        if (contentType.toLowerCase().includes('text/event-stream')) {
+          responseHeaders['X-Accel-Buffering'] = 'no';
+        }
+        res.writeHead(upstreamRes.status, responseHeaders);
 
         if (!upstreamRes.body) {
           res.end();
@@ -247,7 +368,10 @@ const server = http.createServer(async (req, res) => {
         }
         if (!res.headersSent) {
           return sendJson(res, 502, {
-            error: `Proxy could not reach ${targetUrl.origin}: ${err?.message || 'Connection refused'}`,
+            error: err?.message || `Proxy could not reach ${targetUrl.origin}`,
+            code: err?.code || 'FETCH_FAILED',
+            detail: err?.detail || '',
+            attempts: err?.attempts || 1,
           });
         }
         if (!res.writableEnded) res.end();
@@ -343,11 +467,36 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/web-search') {
-      const q = (parsedUrl.searchParams.get('q') || '').trim();
-      const limit = Number(parsedUrl.searchParams.get('limit') || 6);
-      if (!q) return sendJson(res, 400, { error: 'Missing query parameter q' });
+      const method = (req.method || 'GET').toUpperCase();
+      let q = '';
+      let limit = 6;
+      let provider = 'free';
+      let apiKey = '';
+
+      if (method === 'POST') {
+        let body;
+        try {
+          body = await readJsonBody(req, 64 * 1024);
+        } catch (err) {
+          return sendJson(res, 400, { error: err?.message || 'Invalid JSON body', results: [] });
+        }
+        q = String(body?.query || body?.q || '').trim().slice(0, 260);
+        limit = Math.max(1, Math.min(12, Number(body?.limit || 6) || 6));
+        const reqProvider = String(body?.provider || 'free').trim().toLowerCase();
+        provider = ALLOWED_SEARCH_PROVIDERS.includes(reqProvider) ? reqProvider : 'free';
+        apiKey = String(body?.apiKey || '').trim().slice(0, 256);
+      } else if (method === 'GET') {
+        q = (parsedUrl.searchParams.get('q') || '').trim().slice(0, 260);
+        limit = Math.max(1, Math.min(12, Number(parsedUrl.searchParams.get('limit') || 6) || 6));
+        const reqProvider = String(parsedUrl.searchParams.get('provider') || 'free').trim().toLowerCase();
+        provider = ALLOWED_SEARCH_PROVIDERS.includes(reqProvider) ? reqProvider : 'free';
+      } else {
+        return sendJson(res, 405, { error: 'Method not allowed', results: [] });
+      }
+
+      if (!q) return sendJson(res, 400, { error: 'Missing search query', results: [] });
       try {
-        const data = await runKeylessWebSearch(q, { limit });
+        const data = await runWebSearch(q, { limit, provider, apiKey });
         return sendJson(res, 200, data);
       } catch (err) {
         return sendJson(res, 502, { error: err?.message || 'Web search failed', results: [] });
@@ -670,8 +819,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ── Static files ──
+    const isDevChatGallery = pathname === '/dev/chat' || pathname === '/dev/chat/';
+    const isDevEditorGallery = pathname === '/dev/editor' || pathname === '/dev/editor/';
     const isSpaRoute = pathname === '/' || pathname === '/settings' || pathname.startsWith('/settings/');
-    let filePath = safeJoin(isSpaRoute ? '/index.html' : pathname);
+    let filePath = safeJoin(
+      isDevEditorGallery
+        ? '/dev/editor.html'
+        : isDevChatGallery
+          ? '/dev/chat.html'
+          : isSpaRoute
+            ? '/index.html'
+            : pathname
+    );
     if (!filePath) {
       res.writeHead(403);
       res.end('Forbidden');

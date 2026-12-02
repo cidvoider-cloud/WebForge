@@ -14,7 +14,9 @@
   <link rel="stylesheet" href="css/app.css">
   <link rel="stylesheet" href="css/prompt-builder.css">
   <link rel="stylesheet" href="css/settings.css">
-  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js" onerror="var s=document.createElement('script');s.src='vendor/preview-kit/lucide.min.js';s.onload=function(){if(window.lucide)window.lucide.createIcons();};document.head.appendChild(s);"></script>
+  <link rel="stylesheet" href="css/chat-ux.css">
+  <link rel="stylesheet" href="dist/editor/editor-ui.css">
+  <script src="vendor/preview-kit/lucide.min.js"></script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%23111113'/%3E%3Cpath d='M25 32 L38 70 L50 44 L62 70 L75 32' fill='none' stroke='%23FAFAFA' stroke-width='9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -129,17 +131,17 @@
                         <span class="tools-popover-icon"><i data-lucide="globe"></i></span>
                         <span class="tools-popover-copy">
                           <strong>Web search</strong>
-                          <small>Keyless search grounding</small>
+                          <small>Off by default · smart real-web search</small>
                         </span>
-                        <input type="checkbox" class="m3-switch m3-switch-sm" id="toggleHomeWebSearch" checked aria-label="Toggle Web Search">
+                        <input type="checkbox" class="m3-switch m3-switch-sm" id="toggleHomeWebSearch" aria-label="Toggle Web Search">
                       </label>
                       <label class="tools-popover-toggle">
                         <span class="tools-popover-icon"><i data-lucide="git-fork"></i></span>
                         <span class="tools-popover-copy">
                           <strong>Sub-agents</strong>
-                          <small>Parallel builds with fallback</small>
+                          <small>Opt-in parallel builds</small>
                         </span>
-                        <input type="checkbox" class="m3-switch m3-switch-sm" id="toggleHomeSubAgents" checked aria-label="Toggle Sub-Agents">
+                        <input type="checkbox" class="m3-switch m3-switch-sm" id="toggleHomeSubAgents" aria-label="Toggle Sub-Agents">
                       </label>
                       <div class="tools-popover-divider"></div>
                       <button type="button" class="tools-popover-action" id="btnHomePopoverUiLibrary" role="menuitem">
@@ -222,177 +224,21 @@
 
   <!-- ============ STUDIO WORKSPACE ============ -->
   <div class="app" id="workspaceView" style="display:none">
-    <header class="topbar">
-      <div class="topbar-zone-left">
-        <button type="button" class="brand-back-btn" id="btnBackHome" title="Back to Dashboard" aria-label="Back to Dashboard">
-          <div class="logo-mark" aria-hidden="true"><i data-lucide="layers"></i></div>
-          <span class="brand-wordmark">WebForge</span>
-        </button>
-
-        <span class="topbar-divider" aria-hidden="true">/</span>
-
-        <div class="project-selector">
-          <button type="button" class="project-name" id="projectNameBtn" aria-haspopup="true" aria-expanded="false">
-            <span class="dot"></span>
-            <span id="activeProjectName" class="truncate">No Project</span>
-            <i data-lucide="chevron-down" class="chevron"></i>
-          </button>
-          <div class="project-dropdown" id="projectDropdown">
-            <div class="project-dropdown-header">Switch Project</div>
-            <div id="sidebarProjectsList"></div>
-            <button type="button" class="project-dropdown-item new-project" id="btnNewProjectDropdown">
-              <i data-lucide="plus"></i>
-              <span>New Project</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="seg mobile-pane-seg" role="tablist" aria-label="Mobile workspace view">
-          <button type="button" class="active" data-mobile-pane-btn="chat">Agent</button>
-          <button type="button" data-mobile-pane-btn="stage">Stage</button>
-        </div>
-      </div>
-
-      <div class="topbar-zone-right">
-        <button type="button" class="btn btn-ghost" id="btnOpenUiLibraryTopbar" title="Browse and apply UI component libraries">
-          <i data-lucide="blocks"></i>
-          <span>UI library</span>
-        </button>
-        <button type="button" class="btn btn-ghost" id="btnCheckpointsModal" title="Manage file checkpoints">
-          <i data-lucide="history"></i>
-          <span>Checkpoints</span>
-          <span class="cp-count tabular-nums"></span>
-        </button>
-        <div class="toolbar-more-wrap" id="topbarMoreWrap">
-          <button type="button" class="icon-btn" id="btnTopbarMore" aria-haspopup="true" aria-expanded="false" aria-label="More workspace actions" title="More actions">
-            <i data-lucide="more-horizontal"></i>
-          </button>
-          <div class="toolbar-more-menu hidden" id="topbarMoreMenu" role="menu" aria-label="More workspace actions">
-            <button type="button" class="toolbar-more-item" id="btnCommandPalette" role="menuitem">
-              <i data-lucide="command"></i>
-              <span>Command palette</span>
-              <kbd class="kbd-hint">Ctrl+K</kbd>
-            </button>
-            <button type="button" class="toolbar-more-item" id="btnOpenSettings" role="menuitem">
-              <i data-lucide="settings"></i>
-              <span>Settings</span>
-              <kbd class="kbd-hint">Ctrl+,</kbd>
-            </button>
-          </div>
-        </div>
-        <button type="button" class="btn btn-primary" id="btnExportZip" title="Export Vite project ZIP">
-          <i data-lucide="archive"></i>
-          <span>Export</span>
-        </button>
-      </div>
-    </header>
+    <header class="wf-kokonut-root shrink-0 relative z-30" id="wsTopBarRoot"></header>
 
     <div class="main" id="workspaceMain" data-mobile-pane="chat">
       <!-- LEFT AGENT PANE -->
-      <aside class="chat" id="chatPane">
-        <div class="chat-body" id="chatMessages"></div>
-
-        <div class="composer-dock">
-          <div class="skills-and-meter-row">
-            <div class="skills-row" id="skillsIndicatorRow"></div>
-            <span class="status-text hidden" id="statusInfo" aria-live="polite"></span>
-          </div>
-
-          <div class="pinned-files-strip hidden" id="pinnedFilesStrip"></div>
-
-          <div class="composer">
-            <div class="composer-box">
-              <div class="selected-element-chip hidden" id="selectedElementChip">
-                <i data-lucide="crosshair"></i>
-                <span id="selectedElementChipText"></span>
-                <button type="button" class="chip-dismiss" id="btnClearSelectedEl" aria-label="Clear selected element"><i data-lucide="x"></i></button>
-              </div>
-              <div class="attachments-row hidden" id="wsAttachmentsRow"></div>
-              <textarea id="chatInput" placeholder="Describe changes, paste a screenshot, or debug… (Enter to Send)" rows="1" autocomplete="off"></textarea>
-              <div class="composer-actions">
-                <div class="composer-bar-left">
-                  <label class="composer-icon-btn" for="wsAttachInput" title="Attach image" aria-label="Attach image">
-                    <i data-lucide="plus"></i>
-                  </label>
-                  <input type="file" id="wsAttachInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="sr-only">
-
-                  <button type="button" class="composer-icon-btn composer-wand-btn-sm" id="btnWsPromptBuilder" title="Prompt Builder — Guided visual prompt wizard" aria-label="Open Prompt Builder">
-                    <i data-lucide="wand-sparkles"></i>
-                  </button>
-
-                  <div class="composer-tools-wrap" id="wsToolsWrap">
-                    <button type="button" class="composer-icon-btn composer-tools-btn" id="btnWsToolsMenu" aria-haspopup="true" aria-expanded="false" aria-label="Prompt menu: Model, Web Search, Sub-Agents, System" title="Model, Web Search, Sub-Agents &amp; System">
-                      <i data-lucide="more-horizontal"></i>
-                      <span class="tools-active-dot" aria-hidden="true"></span>
-                    </button>
-                    <div class="composer-tools-popover popover-up hidden" id="wsToolsPopover" role="menu" aria-label="Workspace prompt controls">
-                      <div class="tools-popover-head">Model &amp; Agent Controls</div>
-                      <button type="button" class="tools-popover-action" id="btnWsPopoverModel" role="menuitem">
-                        <span class="tools-popover-icon tools-popover-icon-accent"><i data-lucide="zap"></i></span>
-                        <span class="tools-popover-copy">
-                          <strong>Select Model</strong>
-                          <small id="wsPopoverModelName" class="truncate">Select model</small>
-                        </span>
-                        <i data-lucide="chevron-right" class="tools-popover-chevron"></i>
-                      </button>
-                      <div class="tools-popover-divider"></div>
-                      <label class="tools-popover-toggle">
-                        <span class="tools-popover-icon"><i data-lucide="globe"></i></span>
-                        <span class="tools-popover-copy">
-                          <strong>Web Search</strong>
-                          <small>Free keyless search grounding</small>
-                        </span>
-                        <input type="checkbox" class="m3-switch m3-switch-sm" id="toggleWsWebSearch" checked aria-label="Toggle Web Search">
-                      </label>
-                      <label class="tools-popover-toggle">
-                        <span class="tools-popover-icon"><i data-lucide="git-fork"></i></span>
-                        <span class="tools-popover-copy">
-                          <strong>Sub-Agents</strong>
-                          <small>Parallel builds, auto fallback</small>
-                        </span>
-                        <input type="checkbox" class="m3-switch m3-switch-sm" id="toggleWsSubAgents" checked aria-label="Toggle Sub-Agents">
-                      </label>
-                      <div class="tools-popover-divider"></div>
-                      <button type="button" class="tools-popover-action chip-autofix" id="btnAutoFix" role="menuitem" title="Verify preview and auto-fix errors">
-                        <span class="tools-popover-icon"><i data-lucide="wrench"></i></span>
-                        <span class="tools-popover-copy">
-                          <strong class="btn-label">Verify &amp; fix</strong>
-                          <small>Inspect preview and repair errors</small>
-                        </span>
-                        <i data-lucide="chevron-right" class="tools-popover-chevron"></i>
-                      </button>
-                    </div>
-                  </div>
-
-                  <button type="button" class="chip chip-retry hidden" id="btnRetryGen" title="Retry interrupted build">
-                    <i data-lucide="rotate-cw"></i>
-                    <span>Retry</span>
-                  </button>
-                </div>
-
-                <div class="composer-bar-right">
-                  <div class="token-ring-wrap context-budget-wrap" id="contextBudgetWrap">
-                    <button type="button" class="token-ring-btn token-ring-btn-sm" id="contextBudgetMeter" data-level="ok" aria-label="Context window usage: 0%" aria-describedby="contextBudgetPopover">
-                      <svg class="token-ring-svg" viewBox="0 0 24 24" aria-hidden="true">
-                        <circle class="token-ring-track" cx="12" cy="12" r="9.5"></circle>
-                        <circle class="token-ring-fill" id="wsTokenRingCircle" cx="12" cy="12" r="9.5" stroke-dasharray="59.69" stroke-dashoffset="59.69"></circle>
-                      </svg>
-                    </button>
-                    <div class="token-ring-tooltip context-budget-popover" id="contextBudgetPopover" role="tooltip"></div>
-                  </div>
-
-                  <button type="button" class="ws-plan-toggle" id="btnWsPlanToggle" aria-pressed="false" title="Toggle Plan Mode — Generate an editable plan before building">
-                    <i data-lucide="clipboard-list"></i>
-                    <span class="plan-btn-label">Plan</span>
-                  </button>
-
-                  <button type="button" class="send-btn" id="chatSend" title="Send prompt" aria-label="Send prompt"><i data-lucide="arrow-up"></i></button>
-                  <button type="button" class="stop-btn" id="btnStop" style="display:none" title="Stop generation" aria-label="Stop generation"><i data-lucide="square"></i></button>
-                </div>
-              </div>
-            </div>
-          </div>
+      <aside class="chat wf-chat-root" id="chatPane">
+        <div class="wf-branch-bar-slot hidden" id="wsBranchBarSlot"></div>
+        <div class="wf-chat-scroll-wrap">
+          <div class="chat-body" id="chatMessages"></div>
+          <button type="button" class="wf-jump-latest-btn hidden" id="chatJumpLatestBtn" aria-label="Jump to latest message" aria-hidden="true">
+            <span>Jump to latest</span>
+            <span aria-hidden="true">↓</span>
+          </button>
         </div>
+
+        <div class="composer-dock wf-kokonut-root" id="wsComposerDock"></div>
       </aside>
 
       <!-- VERTICAL SPLIT RESIZER -->
@@ -400,73 +246,7 @@
 
       <!-- RIGHT WORKSPACE STAGE -->
       <section class="workspace">
-        <!-- LOVABLE-STYLE AGENT ACTIVITY SECOND SIDE SCREEN -->
-        <aside id="agentActivityDrawer" class="agent-activity-drawer hidden" aria-label="AI Agent Activity Inspector">
-          <div class="activity-drawer-head">
-            <div class="activity-drawer-title-group">
-              <span class="activity-drawer-spinner" id="activityDrawerStatusIcon" aria-hidden="true"></span>
-              <div class="activity-drawer-titles">
-                <h3 id="activityDrawerTitle">Agent Activity</h3>
-                <p id="activityDrawerMeta" class="tabular-nums">Inspecting live build steps</p>
-              </div>
-            </div>
-            <button type="button" class="icon-btn" id="btnCloseActivityDrawer" aria-label="Close activity panel" title="Close activity panel (Esc)">
-              <i data-lucide="x"></i>
-            </button>
-          </div>
-          <div class="activity-drawer-body" id="activityDrawerBody"></div>
-        </aside>
-
-        <div class="ws-toolbar">
-          <div class="seg" role="tablist" aria-label="Workspace mode">
-            <button type="button" class="active" id="btnViewPreview" role="tab">Preview</button>
-            <button type="button" id="btnViewFiles" role="tab">Code</button>
-            <button type="button" id="btnViewDiff" role="tab">
-              <span>Diff</span>
-              <span class="tab-count-badge hidden tabular-nums" id="diffChangedBadge"></span>
-            </button>
-          </div>
-
-          <span class="sr-only" id="workspaceProjectTitle">project</span>
-          <div class="spacer"></div>
-
-          <button type="button" class="btn-icon btn-inspect" id="btnInspectPreview" title="Inspect element to edit or swap" aria-label="Toggle element inspector" aria-pressed="false"><i data-lucide="mouse-pointer-click"></i></button>
-          <button type="button" class="btn-swap-toolbar" id="btnSwapSection" title="Swap section from UI Library" aria-label="Swap section">
-            <i data-lucide="replace"></i>
-            <span>Swap</span>
-          </button>
-          <button type="button" class="btn-icon devtools-toggle-btn" id="btnToggleDevtools" title="Toggle DevTools drawer" aria-label="Toggle DevTools drawer">
-            <i data-lucide="terminal"></i>
-            <span class="devtools-err-badge hidden tabular-nums"></span>
-          </button>
-
-          <div class="toolbar-more-wrap" id="wsToolbarMoreWrap">
-            <button type="button" class="btn-icon" id="btnWsToolbarMore" aria-haspopup="true" aria-expanded="false" aria-label="More preview actions" title="Viewport and preview actions">
-              <i data-lucide="more-horizontal"></i>
-            </button>
-            <div class="toolbar-more-menu hidden" id="wsToolbarMoreMenu" role="menu" aria-label="Preview options">
-              <div class="toolbar-more-section-label">Viewport</div>
-              <div class="device-btns toolbar-more-devices" id="previewDeviceBtns">
-                <button type="button" class="device-btn active" data-device="desktop" title="Desktop viewport" aria-label="Desktop viewport" aria-pressed="true"><i data-lucide="monitor"></i></button>
-                <button type="button" class="device-btn" data-device="tablet" title="Tablet viewport" aria-label="Tablet viewport" aria-pressed="false"><i data-lucide="tablet"></i></button>
-                <button type="button" class="device-btn" data-device="mobile" title="Mobile viewport" aria-label="Mobile viewport" aria-pressed="false"><i data-lucide="smartphone"></i></button>
-              </div>
-              <div class="toolbar-more-divider"></div>
-              <button type="button" class="toolbar-more-item" id="btnRefreshPreview" role="menuitem">
-                <i data-lucide="refresh-cw"></i>
-                <span>Refresh</span>
-              </button>
-              <button type="button" class="toolbar-more-item" id="btnNewTabPreview" role="menuitem">
-                <i data-lucide="external-link"></i>
-                <span>Open tab</span>
-              </button>
-              <button type="button" class="toolbar-more-item" id="btnExportHtml" role="menuitem">
-                <i data-lucide="download"></i>
-                <span>Download HTML</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <div class="wf-kokonut-root shrink-0 relative z-20" id="wsStageToolbarRoot"></div>
 
         <div class="ws-stage">
           <div class="ws-primary-pane">
@@ -560,10 +340,7 @@
             <!-- INTERACTIVE DIFF VIEW -->
             <div class="diff-view" id="viewport-diff">
               <div class="diff-toolbar">
-                <div class="diff-baseline-control">
-                  <label for="diffBaselineSelect">Baseline</label>
-                  <select id="diffBaselineSelect"></select>
-                </div>
+                <div class="diff-baseline-control wf-kokonut-root" id="diffBaselineSelectRoot"></div>
                 <div class="diff-summary-meta tabular-nums" id="diffSummaryMeta"></div>
                 <div class="spacer"></div>
                 <div class="seg seg-sm">
@@ -576,6 +353,9 @@
                 <div class="diff-viewer-body" id="diffViewerBody"></div>
               </div>
             </div>
+
+            <!-- DOCKED TURN INSPECTOR VIEW (Never occludes Preview) -->
+            <div class="wf-inspector-view" id="viewport-inspector" role="tabpanel" aria-labelledby="btnViewInspector"></div>
           </div>
 
           <!-- HORIZONTAL RESIZER & BOTTOM DEVTOOLS DRAWER -->
@@ -595,14 +375,7 @@
               </div>
               <div class="spacer"></div>
               <div class="devtools-actions">
-                <div id="devtoolsConsoleFilters">
-                  <select id="devtoolsConsoleLevel" aria-label="Filter console level">
-                    <option value="all">All levels</option>
-                    <option value="log">Logs</option>
-                    <option value="warn">Warnings</option>
-                    <option value="error">Errors</option>
-                  </select>
-                </div>
+                <div class="wf-kokonut-root" id="devtoolsConsoleFilters"></div>
                 <button type="button" class="btn btn-primary btn-sm hidden" id="btnDevtoolsAutoFix">
                   <i data-lucide="wrench"></i>
                   <span>Auto-Fix All</span>
@@ -639,14 +412,27 @@
     </div>
   </dialog>
 
-  <!-- ============ COMMAND PALETTE MODAL ============ -->
-  <dialog id="commandPaletteModal" class="palette-dialog">
+  <!-- ============ COMMAND PALETTE MODAL (NV-05) ============ -->
+  <dialog id="commandPaletteModal" class="palette-dialog wf-palette-dialog" data-pattern="NV-05" aria-label="Command palette">
     <div class="palette-search-bar">
       <i data-lucide="search"></i>
-      <input type="text" id="commandPaletteInput" placeholder="Type a command, file name, or project… (prefix file: for files)" autocomplete="off" aria-label="Command palette search">
-      <kbd class="kbd-hint">Esc</kbd>
+      <input type="text" id="commandPaletteInput" placeholder="Search commands, files (file:), checkpoints (cp:), or mode…" autocomplete="off" aria-label="Command palette search">
+      <kbd class="wf-kbd">Esc</kbd>
     </div>
-    <div class="palette-list" id="commandPaletteList" role="listbox"></div>
+    <div class="wf-palette-scopes" id="commandPaletteScopes" role="tablist" aria-label="Command category filter">
+      <button type="button" class="wf-palette-scope-btn is-active" data-palette-scope="all" role="tab" aria-selected="true">All</button>
+      <button type="button" class="wf-palette-scope-btn" data-palette-scope="workspace" role="tab" aria-selected="false">Workspace</button>
+      <button type="button" class="wf-palette-scope-btn" data-palette-scope="mode" role="tab" aria-selected="false">Mode &amp; Model</button>
+      <button type="button" class="wf-palette-scope-btn" data-palette-scope="checkpoints" role="tab" aria-selected="false">Checkpoints</button>
+      <button type="button" class="wf-palette-scope-btn" data-palette-scope="files" role="tab" aria-selected="false">Files</button>
+    </div>
+    <div class="palette-list" id="commandPaletteList" role="listbox" aria-label="Command results"></div>
+    <div class="wf-palette-footer wf-tabular">
+      <span><kbd class="wf-kbd">↑</kbd><kbd class="wf-kbd">↓</kbd> Navigate</span>
+      <span><kbd class="wf-kbd">↵</kbd> Run</span>
+      <span><kbd class="wf-kbd">file:</kbd> Files</span>
+      <span><kbd class="wf-kbd">cp:</kbd> Checkpoints</span>
+    </div>
   </dialog>
 
   <!-- ============ PROMPT STUDIO DIALOG MODAL (INDUSTRIALIZED MINIMAL 2-PANE) ============ -->
@@ -1536,22 +1322,36 @@
     </div>
   </dialog>
 
-  <!-- Element Inspector Tooltip -->
-  <div class="element-tooltip" id="elementTooltip">
-    <code class="tooltip-label"></code>
-    <div class="tooltip-actions">
-      <button type="button" class="btn btn-sm btn-outline" id="btnTooltipSwapLibrary" title="Replace this section using a UI Library component">
-        <i data-lucide="replace"></i>
-        <span>Swap from Library</span>
-      </button>
-      <button type="button" class="btn btn-sm btn-primary" id="btnEditSelectedEl">Edit with AI</button>
-      <button type="button" class="btn btn-sm btn-ghost" id="btnDismissSelectedEl" aria-label="Dismiss"><i data-lucide="x"></i></button>
+  <!-- Element Inspector Tooltip & AI-23 Inline Edit -->
+  <div class="element-tooltip wf-element-tooltip" id="elementTooltip">
+    <div class="wf-tooltip-bar" id="wfTooltipQuickBar">
+      <code class="tooltip-label"></code>
+      <div class="tooltip-actions">
+        <button type="button" class="btn btn-sm btn-outline" id="btnOpenInlineEdit" title="Edit element text inline with word-level diff">
+          <i data-lucide="pencil-line"></i>
+          <span>Inline edit</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnTooltipSwapLibrary" title="Replace this section using a UI Library component">
+          <i data-lucide="replace"></i>
+          <span>Swap</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-primary" id="btnEditSelectedEl">Edit with AI</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btnDismissSelectedEl" aria-label="Dismiss"><i data-lucide="x"></i></button>
+      </div>
     </div>
+    <div class="wf-inline-edit-panel hidden" id="wfInlineEditPanel"></div>
   </div>
+
+  <!-- Phase 8: AI-06 + BT-05 Hold-to-Confirm Tool Approval Modal -->
+  <dialog class="modal wf-approval-dialog" id="wfToolApprovalModal" aria-label="Confirm high-risk action">
+    <div id="wfToolApprovalSlot"></div>
+  </dialog>
 
   <!-- Toast -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div id="wfPromiseToastRoot" aria-live="polite"></div>
 
+  <script type="module" src="dist/editor/editor.js"></script>
   <script type="module" src="js/main.mjs"></script>
 </body>
 </html>

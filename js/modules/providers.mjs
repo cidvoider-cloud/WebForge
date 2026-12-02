@@ -17,6 +17,24 @@
  */
 
 import { safeStorageJsonGet, safeStorageSet, STORAGE_KEYS } from './storage.mjs';
+import { MODEL_TIERS, CONTEXT_BUDGET_MODES } from '../../core/types.mjs';
+import {
+  inferModelReliabilityTier,
+  normalizeThinkingLevel,
+  resolveContextBudget,
+  clampContextTokens,
+} from '../../core/model-profiles.mjs';
+import {
+  SIMULATION_KEY,
+  SIMULATION_SCENARIOS,
+  SIMULATION_MODELS,
+  isSimulationKey,
+  normalizeSimulationScenario,
+  generateSimulatedLocalResponse,
+  streamSimulatedResponse,
+} from './local-llm-simulator.mjs';
+
+export { SIMULATION_KEY, SIMULATION_SCENARIOS, SIMULATION_MODELS, isSimulationKey };
 
 export const PROVIDER_PROTOCOLS = Object.freeze({
   'openai-chat': {
@@ -91,19 +109,20 @@ export const PROVIDER_PRESETS = {
   strata: defPreset('strata', {
     name: 'Strata',
     group: 'local',
-    baseUrl: 'http://127.0.0.1:8080/v1',
+    baseUrl: 'http://127.0.0.1:9880/v1',
     requiresKey: false,
     protocol: 'openai-chat',
     supportedProtocols: ['openai-chat', 'anthropic-messages', 'openai-responses'],
-    placeholder: 'Optional local key',
+    placeholder: 'Strata API key (required when shared or tunneled)',
     docsUrl: 'https://stratallm.org',
     logoCode: 'ST',
     brandTone: 'amber',
     endpointPresets: [
+      { label: '127.0.0.1:9880/v1', url: 'http://127.0.0.1:9880/v1' },
+      { label: 'localhost:9880/v1', url: 'http://localhost:9880/v1' },
       { label: '127.0.0.1:8080/v1', url: 'http://127.0.0.1:8080/v1' },
-      { label: 'localhost:8080/v1', url: 'http://localhost:8080/v1' },
     ],
-    hint: 'Local MoE engine on port 8080 with OpenAI Chat, Anthropic, and Responses APIs.',
+    hint: 'Local MoE engine on port 9880 (or Cloudflare Tunnel URL for cloud preview) with OpenAI Chat, Anthropic, and Responses APIs.',
   }),
   lmstudio: defPreset('lmstudio', {
     name: 'LM Studio',
@@ -729,12 +748,128 @@ export function inferModelCapabilities(model = {}) {
   return { vision, reasoning, tools };
 }
 
+export function isLocalOrPrivateUrl(urlStr) {
+  const raw = String(urlStr || '').trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    const h = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      h === 'localhost' ||
+      h.endsWith('.localhost') ||
+      h.endsWith('.local') ||
+      h === '0.0.0.0' ||
+      h === '::1' ||
+      h.startsWith('127.') ||
+      h.startsWith('169.254.') ||
+      h.startsWith('10.') ||
+      h.startsWith('192.168.')
+    ) {
+      return true;
+    }
+    const m = h.match(/^172\.(\d{1,3})\./);
+    if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function isCloudPreviewOrigin(loc = typeof location !== 'undefined' ? location : null) {
+  if (!loc || !loc.hostname) return false;
+  if (loc.protocol !== 'http:' && loc.protocol !== 'https:') return false;
+  const h = String(loc.hostname).toLowerCase().replace(/^\[|\]$/g, '');
+  return !(h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0' || h === '::1' || h.endsWith('.localhost'));
+}
+
+export function normalizeProviderBaseUrl(baseUrl, { providerId = '', protocol = 'openai-chat' } = {}) {
+  let clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+
+  // Strip accidentally pasted full endpoint suffixes
+  clean = clean
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/completions$/i, '')
+    .replace(/\/models$/i, '')
+    .replace(/\/messages$/i, '')
+    .replace(/\/responses$/i, '')
+    .replace(/\/+$/, '');
+
+  // Auto-append /v1 when Strata or a Cloudflare/ngrok/Tailscale tunnel URL is pasted without a path
+  if (protocol === 'openai-chat') {
+    try {
+      const parsed = new URL(clean);
+      const host = parsed.hostname.toLowerCase();
+      const isTunnelHost = /\.(trycloudflare\.com|ngrok-free\.app|ngrok\.io|ts\.net)$/i.test(host);
+      if ((providerId === 'strata' || isTunnelHost) && (!parsed.pathname || parsed.pathname === '/')) {
+        clean = `${clean}/v1`;
+      }
+    } catch {
+      // Leave non-URL strings untouched so callers surface validation errors cleanly
+    }
+  }
+  return clean;
+}
+
+export function formatProviderHttpError(status, errText = '', { providerId = '', url = '' } = {}) {
+  const codeNum = Number(status) || 0;
+  const raw = String(errText || '').trim();
+  let parsed = null;
+  if (raw.startsWith('{')) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const parsedError = typeof parsed?.error === 'string'
+    ? parsed.error
+    : typeof parsed?.error?.message === 'string'
+      ? parsed.error.message
+      : typeof parsed?.message === 'string'
+        ? parsed.message
+        : '';
+  const parsedCode = String(parsed?.code || '').toUpperCase();
+  const isStrata = providerId === 'strata';
+  const isTryCloudflare = /\.trycloudflare\.com/i.test(String(url || ''));
+
+  if (parsedCode === 'LOCAL_HOST_UNREACHABLE_FROM_CLOUD' || parsedCode === 'METADATA_BLOCKED') {
+    return parsedError || 'Cloud preview cannot reach a local IP. Use Strata Cloudflare Tunnel URL instead.';
+  }
+
+  if (codeNum === 401 && (isStrata || /invalid api key|unauthorized/i.test(parsedError || raw))) {
+    if (isStrata) {
+      return 'Invalid Strata API key (HTTP 401). Copy the active API key from Strata → Serving and paste it into the API key field.';
+    }
+    return `Authentication failed (HTTP 401)${parsedError ? `: ${parsedError}` : '. Check your API key.'}`;
+  }
+
+  if (parsedError) {
+    // Proxy already built a clear diagnostic message
+    if (parsedCode && parsedCode !== 'FETCH_FAILED') {
+      return parsedError;
+    }
+    if (codeNum === 502 && isTryCloudflare && /fetch failed/i.test(parsedError)) {
+      return 'Could not reach the Strata Cloudflare Tunnel (HTTP 502). Confirm the tunnel is active in Strata → Serving, wait ~10s if just started, and click Check again.';
+    }
+    return `HTTP ${codeNum}: ${parsedError.slice(0, 240)}`;
+  }
+
+  if ((codeNum === 502 || codeNum === 503 || codeNum === 521 || codeNum === 522 || codeNum === 523 || codeNum === 524) && isTryCloudflare) {
+    return `Cloudflare Tunnel could not reach your local Strata server (HTTP ${codeNum}). Confirm Strata shows "API listening · Model ready" and try again.`;
+  }
+
+  return `HTTP ${codeNum}${raw ? `: ${raw.slice(0, 180)}` : ''}`;
+}
+
 /**
  * Resolves the exact endpoint URL for a given baseUrl, protocol, and operation ('models' | 'chat').
- * Handles trailing `/v1` cleanly so Strata users can enter either `http://127.0.0.1:8080/v1` or `http://127.0.0.1:8080`.
+ * Handles trailing `/v1` cleanly so Strata users can enter either `https://...trycloudflare.com/v1`,
+ * `https://...trycloudflare.com`, or `http://127.0.0.1:9880/v1`.
  */
-export function resolveProviderEndpoint(baseUrl, protocol = 'openai-chat', kind = 'chat', customEndpoint = '') {
-  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+export function resolveProviderEndpoint(baseUrl, protocol = 'openai-chat', kind = 'chat', customEndpoint = '', providerId = '') {
+  const cleanBase = normalizeProviderBaseUrl(baseUrl, { providerId, protocol });
   if (!cleanBase) return '';
 
   if (protocol === 'ollama') {
@@ -803,10 +938,18 @@ export class AIProvider {
     this.maxTokens = 16384;
     this.topP = 0.95;
     this.contextWindow = 32768;
+    this.reliabilityTier = 'auto'; // 'auto' | 'low' | 'medium' | 'high'
+    this.thinkingBudget = 'auto'; // 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh'
+    this.disableThinking = false;
+    this.contextBudgetMode = CONTEXT_BUDGET_MODES.AUTO; // 'auto' | 'preset' | 'custom'
+    this.customContextWindow = null;
     this.connected = false;
     this.abortController = null;
     this._activeControllers = new Set();
     this.lastReasoning = '';
+    this.simulationScenario = 'clean';
+    this.lastBlindPayloadAudit = null;
+    this._simAttemptCounters = new Map();
 
     // Extended multi-provider & role-model state (persisted inside wf_provider)
     this.providerConfigs = {};
@@ -819,8 +962,48 @@ export class AIProvider {
       planning: '',
       vision: '',
     };
+    this.defaultBuildProviderId = this.type;
 
     this.load();
+  }
+
+  isSimulationActive(providerId = this.type) {
+    const cfg = this.providerConfigs[providerId];
+    const key = providerId === this.type ? (this.apiKey || cfg?.apiKey || '') : (cfg?.apiKey || '');
+    return isSimulationKey(key);
+  }
+
+  setSimulationScenario(scenario = 'clean') {
+    this.simulationScenario = normalizeSimulationScenario(scenario);
+    this._simAttemptCounters.clear();
+    this.save();
+    return this.simulationScenario;
+  }
+
+  async enableSimulationMode(providerId = this.type, { scenario, model } = {}) {
+    const targetId = this.providerConfigs[providerId] ? providerId : 'strata';
+    const cfg = this.providerConfigs[targetId];
+    if (!cfg) throw new Error(`Unknown provider: ${targetId}`);
+    cfg.apiKey = SIMULATION_KEY;
+    cfg.enabled = true;
+    this.type = targetId;
+    this.apiKey = SIMULATION_KEY;
+    this.baseUrl = cfg.baseUrl || '';
+    if (scenario !== undefined) {
+      this.simulationScenario = normalizeSimulationScenario(scenario);
+      this._simAttemptCounters.clear();
+    }
+    const models = await this.fetchModelsForProvider(targetId);
+    if (model && models.some((m) => m.id === model)) {
+      this.model = model;
+    } else if (!this.model || !models.some((m) => m.id === this.model)) {
+      this.model = models[0]?.id || SIMULATION_MODELS[0].id;
+    }
+    this.roleModels.build = this.model;
+    this.defaultBuildProviderId = targetId;
+    this.connected = true;
+    this.save();
+    return { ok: true, providerId: targetId, model: this.model, models };
   }
 
   get preset() {
@@ -859,18 +1042,28 @@ export class AIProvider {
     return this._buildHeadersFor(this.type, this.apiKey, this.effectiveProtocol);
   }
 
-  _buildHeadersFor(providerId, apiKey, protocolOverride = null) {
+  _buildHeadersFor(providerId, apiKey, protocolOverride = null, { method = 'POST' } = {}) {
     const cfg = this.providerConfigs[providerId];
     const preset = PROVIDER_PRESETS[providerId];
     const protocol = protocolOverride || cfg?.protocol || preset?.protocol || 'openai-chat';
-    const h = { 'Content-Type': 'application/json' };
+    const upperMethod = String(method || 'POST').toUpperCase();
+    const h = {};
+    if (upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+      h['Content-Type'] = 'application/json';
+    }
 
+    const cleanKey = String(apiKey || '').trim();
     if (protocol === 'anthropic-messages') {
-      if (apiKey) h['x-api-key'] = apiKey;
+      if (cleanKey) h['x-api-key'] = cleanKey;
       h['anthropic-version'] = '2023-06-01';
-      h['anthropic-dangerous-direct-browser-access'] = 'true';
-    } else if (apiKey) {
-      h['Authorization'] = `Bearer ${apiKey}`;
+      // Only send anthropic-dangerous-direct-browser-access to official Anthropic cloud;
+      // local/tunneled servers like Strata reject unknown headers during CORS preflight.
+      const effUrl = this._effectiveUrlFor(providerId);
+      if (providerId === 'anthropic' || /api\.anthropic\.com/i.test(effUrl)) {
+        h['anthropic-dangerous-direct-browser-access'] = 'true';
+      }
+    } else if (cleanKey) {
+      h['Authorization'] = `Bearer ${cleanKey}`;
     }
 
     if (providerId === 'openrouter') {
@@ -1158,6 +1351,7 @@ export class AIProvider {
         this.models = Array.isArray(cfg.models) ? cfg.models : [];
         this.connected = Boolean(cfg.lastCheck?.ok);
       }
+      this.defaultBuildProviderId = providerId || this.type;
       this.model = String(modelId || '');
       const meta = this.models.find((m) => m.id === this.model);
       if (meta?.contextLength) this.contextWindow = meta.contextLength;
@@ -1165,7 +1359,76 @@ export class AIProvider {
     this.save();
   }
 
-  configure({ type, apiKey, baseUrl, model, temperature, maxTokens, topP, contextWindow, roleModels } = {}) {
+  /**
+   * Switch active runtime model/provider/effort for the current project without
+   * mutating the global default Build role (`roleModels.build` / `defaultBuildProviderId`).
+   */
+  applySessionModelOverride({ providerId = null, modelId = '', effort = null } = {}) {
+    if (providerId && this.providerConfigs[providerId] && providerId !== this.type) {
+      const cfg = this.providerConfigs[providerId];
+      cfg.enabled = true;
+      this.type = providerId;
+      this.apiKey = cfg.apiKey || '';
+      this.baseUrl = cfg.baseUrl || '';
+      this.models = Array.isArray(cfg.models) ? cfg.models : [];
+      this.connected = Boolean(cfg.lastCheck?.ok || isSimulationKey(this.apiKey));
+    }
+    if (typeof modelId === 'string' && modelId) {
+      this.model = modelId;
+      const meta = this.models.find((m) => m.id === modelId);
+      if (meta?.contextLength) this.contextWindow = meta.contextLength;
+    }
+    if (typeof effort === 'string' && effort) {
+      this.thinkingBudget = normalizeThinkingLevel(effort);
+      this.disableThinking = this.thinkingBudget === 'off';
+    }
+    this.save();
+  }
+
+  getActiveProviderReportedContext() {
+    const activeId = this.roleModels?.build || this.model;
+    if (!activeId) return null;
+    const all = this.getAllAvailableModels ? this.getAllAvailableModels() : (this.models || []);
+    const meta = all.find((m) => m.id === activeId && (!m.providerId || m.providerId === this.type))
+      || (this.models || []).find((m) => m.id === activeId);
+    return clampContextTokens(meta?.contextLength || meta?.context_length || meta?.max_context_length || null);
+  }
+
+  getEffectiveContextBudget() {
+    return resolveContextBudget({
+      mode: this.contextBudgetMode,
+      customContextWindow: this.customContextWindow,
+      providerReportedLimit: this.getActiveProviderReportedContext(),
+    });
+  }
+
+  getEffectiveReliabilityTier() {
+    const activeId = this.roleModels?.build || this.model || '';
+    const cfg = this.providerConfigs[this.type];
+    return inferModelReliabilityTier({
+      modelId: activeId,
+      providerId: this.type,
+      isLocal: Boolean(cfg?.isLocal),
+      userOverride: this.reliabilityTier,
+    });
+  }
+
+  configure({
+    type,
+    apiKey,
+    baseUrl,
+    model,
+    temperature,
+    maxTokens,
+    topP,
+    contextWindow,
+    roleModels,
+    reliabilityTier,
+    thinkingBudget,
+    disableThinking,
+    contextBudgetMode,
+    customContextWindow,
+  } = {}) {
     if (type !== undefined && (PROVIDER_PRESETS[type] || this.providerConfigs[type])) {
       if (type !== this.type) {
         this.type = type;
@@ -1211,6 +1474,28 @@ export class AIProvider {
     if (topP !== undefined && Number.isFinite(Number(topP))) {
       this.topP = Math.max(0, Math.min(1, Number(topP)));
     }
+    if (reliabilityTier !== undefined) {
+      const validTiers = ['auto', ...Object.values(MODEL_TIERS)];
+      if (validTiers.includes(reliabilityTier)) this.reliabilityTier = reliabilityTier;
+    }
+    if (thinkingBudget !== undefined) {
+      this.thinkingBudget = normalizeThinkingLevel(thinkingBudget);
+    }
+    if (disableThinking !== undefined) {
+      this.disableThinking = Boolean(disableThinking);
+    }
+    if (contextBudgetMode !== undefined && Object.values(CONTEXT_BUDGET_MODES).includes(contextBudgetMode)) {
+      this.contextBudgetMode = contextBudgetMode;
+      if (contextBudgetMode === CONTEXT_BUDGET_MODES.AUTO && customContextWindow === undefined) {
+        this.customContextWindow = null;
+      }
+    }
+    if (customContextWindow !== undefined) {
+      this.customContextWindow = customContextWindow === null ? null : clampContextTokens(customContextWindow);
+      if (this.customContextWindow) {
+        this.contextWindow = this.customContextWindow;
+      }
+    }
     if (contextWindow !== undefined && Number.isFinite(Number(contextWindow)) && Number(contextWindow) >= 2048) {
       this.contextWindow = Math.round(Number(contextWindow));
     }
@@ -1223,7 +1508,13 @@ export class AIProvider {
     const isNetwork = err?.name === 'TypeError' || /failed to fetch|networkerror|load failed/i.test(msg);
     if (!isNetwork) return msg;
     if (providerId === 'strata') {
-      return `Cannot reach Strata at ${url}. Start Strata server (default port 8080) and try Check again.`;
+      if (isCloudPreviewOrigin() && isLocalOrPrivateUrl(url)) {
+        return `Cloud preview cannot reach local Strata address (${url}). Enable Cloudflare Tunnel in Strata → Serving and paste the https://....trycloudflare.com/v1 URL instead.`;
+      }
+      if (/\.trycloudflare\.com/i.test(url)) {
+        return `Cannot reach Strata Cloudflare Tunnel at ${url}. Confirm the tunnel is active in Strata → Serving (or wait ~10s if just started) and click Check again.`;
+      }
+      return `Cannot reach Strata at ${url}. Start Strata server (default port 9880) or paste your Cloudflare Tunnel URL and try Check again.`;
     }
     if (providerId === 'ollama') {
       return `Cannot reach Ollama at ${url}. Ensure Ollama is running (WebForge auto-relays via local proxy when served locally, or set OLLAMA_ORIGINS="*").`;
@@ -1242,14 +1533,40 @@ export class AIProvider {
     const preset = PROVIDER_PRESETS[providerId] || cfg;
     if (!cfg || !preset) throw new Error(`Unknown provider: ${providerId}`);
 
+    // Built-in Local LLM Simulation Key (`wf-sim-local`) — zero external network calls
+    const activeKey = providerId === this.type ? (this.apiKey || cfg.apiKey || '') : (cfg.apiKey || '');
+    if (isSimulationKey(activeKey)) {
+      const simModels = SIMULATION_MODELS.map((m) => ({
+        ...m,
+        capabilities: { ...(m.capabilities || {}) },
+      }));
+      const manualModels = (cfg.models || []).filter((m) => m.manual && !simModels.some((p) => p.id === m.id));
+      cfg.models = [...manualModels, ...simModels];
+      cfg.lastCheck = { ok: true, count: cfg.models.length, latencyMs: 4, ts: Date.now(), simulated: true };
+      cfg.enabled = true;
+      if (providerId === this.type) {
+        this.models = cfg.models;
+        if (!this.model || !this.models.some((m) => m.id === this.model)) {
+          this.model = simModels[0].id;
+          this.roleModels.build = this.model;
+          this.defaultBuildProviderId = providerId;
+        }
+        const activeMeta = this.models.find((m) => m.id === this.model);
+        if (activeMeta?.contextLength) this.contextWindow = activeMeta.contextLength;
+        this.connected = true;
+      }
+      this.save();
+      return cfg.models;
+    }
+
     const base = this._effectiveUrlFor(providerId);
     if (!base) throw new Error('Enter an API host URL first.');
 
     const protocol = cfg.protocol || preset.protocol || 'openai-chat';
-    const url = resolveProviderEndpoint(base, protocol, 'models', preset.modelsEndpoint);
+    const url = resolveProviderEndpoint(base, protocol, 'models', preset.modelsEndpoint, providerId);
 
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
+    const timer = setTimeout(() => ctrl.abort(), 25000);
     const t0 = Date.now();
     let res;
     try {
@@ -1257,14 +1574,14 @@ export class AIProvider {
         url,
         {
           method: 'GET',
-          headers: this._buildHeadersFor(providerId, cfg.apiKey, protocol),
+          headers: this._buildHeadersFor(providerId, cfg.apiKey, protocol, { method: 'GET' }),
           signal: ctrl.signal,
         },
         { providerId, fetchImpl }
       );
     } catch (err) {
       if (err?.name === 'AbortError') {
-        throw new Error(`Timed out reaching ${base}. Verify the server is running and reachable.`);
+        throw new Error(`Timed out reaching ${base}. Verify Strata is running and the tunnel/URL is reachable.`);
       }
       throw new Error(this._formatConnectionError(err, providerId));
     } finally {
@@ -1274,7 +1591,7 @@ export class AIProvider {
     const latencyMs = Math.max(1, Date.now() - t0);
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`);
+      throw new Error(formatProviderHttpError(res.status, errText, { providerId, url }));
     }
 
     const data = await res.json();
@@ -1388,8 +1705,8 @@ export class AIProvider {
     const protocol = opts.protocol || this.effectiveProtocol;
     const model = opts.model || this.model;
     const base = this.effectiveBaseUrl;
-    const url = resolveProviderEndpoint(base, protocol, 'chat', this.preset.chatEndpoint);
-    const headers = this._buildHeadersFor(this.type, this.apiKey, protocol);
+    const url = resolveProviderEndpoint(base, protocol, 'chat', this.preset.chatEndpoint, this.type);
+    const headers = this._buildHeadersFor(this.type, this.apiKey, protocol, { method: 'POST' });
 
     if (protocol === 'anthropic-messages') {
       const anthropicMsgs = [...history, { role: 'user', content: userPromptContent }].map((m) => {
@@ -1483,6 +1800,51 @@ export class AIProvider {
     }
 
     this.lastReasoning = '';
+
+    // Built-in Local LLM Simulation Mode (`wf-sim-local`) — exercises 100% of real WebForge pipeline
+    if (this.isSimulationActive()) {
+      try {
+        const promptSig = String(typeof userPromptContent === 'string' ? userPromptContent : JSON.stringify(userPromptContent || '')).slice(0, 320);
+        const prevAttempts = this._simAttemptCounters.get(promptSig) || 0;
+        const attemptNumber = prevAttempts + 1;
+        this._simAttemptCounters.set(promptSig, attemptNumber);
+
+        const sim = generateSimulatedLocalResponse({
+          systemPrompt,
+          userPrompt: userPromptContent,
+          history,
+          model: opts.model || this.model,
+          scenario: opts.simulationScenario || this.simulationScenario,
+          attemptNumber,
+        });
+        this.lastBlindPayloadAudit = {
+          ...sim.audit,
+          providerId: this.type,
+          modelId: opts.model || this.model,
+          scenario: opts.simulationScenario || this.simulationScenario,
+          attemptNumber,
+          injectedFault: sim.injectedFault || null,
+        };
+        if (sim.reasoning) this.lastReasoning = sim.reasoning;
+
+        return await streamSimulatedResponse({
+          content: sim.content,
+          reasoning: sim.reasoning,
+          onChunk: (delta, full, fullReas, reasDelta) => {
+            if (fullReas) this.lastReasoning = fullReas;
+            onChunk?.(delta, full, fullReas, reasDelta);
+          },
+          signal: controller.signal,
+          chunkSize: Number.isFinite(opts.simChunkSize) ? opts.simChunkSize : 220,
+          delayMs: Number.isFinite(opts.simDelayMs) ? opts.simDelayMs : 8,
+        });
+      } finally {
+        this._activeControllers.delete(controller);
+        if (opts.signal) opts.signal.removeEventListener('abort', onExternalAbort);
+        if (this.abortController === controller) this.abortController = null;
+      }
+    }
+
     const reqSpec = this.buildChatRequest(systemPrompt, userPromptContent, history, opts);
 
     try {
@@ -1505,7 +1867,7 @@ export class AIProvider {
 
       if (!res.ok) {
         const err = await res.text().catch(() => '');
-        throw new Error(`API error ${res.status}: ${err.substring(0, 220)}`);
+        throw new Error(formatProviderHttpError(res.status, err, { providerId: this.type, url: reqSpec.url }));
       }
 
       const contentType = res.headers?.get('content-type') || '';
@@ -1525,6 +1887,35 @@ export class AIProvider {
       if (opts.signal) opts.signal.removeEventListener('abort', onExternalAbort);
       if (this.abortController === controller) this.abortController = null;
     }
+  }
+
+  /**
+   * Message-array streaming adapter used by Pipeline v2 (`executeV2Turn`).
+   * Routes cleanly through `generate()` for both live providers and Simulation Mode.
+   */
+  async streamChat(messages = [], onChunk = null, opts = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+    const systemMsg = list.find((m) => m?.role === 'system');
+    const nonSystem = list.filter((m) => m?.role !== 'system');
+    const lastMsg = nonSystem.length ? nonSystem[nonSystem.length - 1] : { role: 'user', content: '' };
+    const history = nonSystem.slice(0, -1);
+    const systemPrompt = String(opts.systemPrompt || systemMsg?.content || 'You are a concise coding assistant.');
+    const userContent = lastMsg?.content ?? '';
+
+    return this.generate(
+      systemPrompt,
+      userContent,
+      (delta, full, fullReasoning, reasoningDelta) => {
+        if (reasoningDelta && typeof opts.onReasoning === 'function') {
+          opts.onReasoning(reasoningDelta, fullReasoning);
+        }
+        if (delta && typeof onChunk === 'function') {
+          onChunk(delta, full);
+        }
+      },
+      history,
+      opts
+    );
   }
 
   _extractNonStreamingResponse(json, protocol = 'openai-chat') {
@@ -1551,9 +1942,11 @@ export class AIProvider {
 
   parseSseLine(line, protocol = 'openai-chat') {
     const trimmed = String(line || '').trim();
-    if (!trimmed || trimmed === 'data: [DONE]' || !trimmed.startsWith('data: ')) return null;
+    if (!trimmed || !trimmed.startsWith('data:')) return null;
+    const payloadStr = trimmed.slice(5).trim();
+    if (!payloadStr || payloadStr === '[DONE]') return null;
     try {
-      const json = JSON.parse(trimmed.slice(6));
+      const json = JSON.parse(payloadStr);
 
       // Anthropic Messages SSE format
       if (protocol === 'anthropic-messages' || json.type === 'content_block_delta') {
@@ -1689,7 +2082,14 @@ export class AIProvider {
         maxTokens: this.maxTokens,
         topP: this.topP,
         contextWindow: this.contextWindow,
+        reliabilityTier: this.reliabilityTier,
+        thinkingBudget: this.thinkingBudget,
+        disableThinking: this.disableThinking,
+        contextBudgetMode: this.contextBudgetMode,
+        customContextWindow: this.customContextWindow,
+        simulationScenario: this.simulationScenario,
         roleModels: this.roleModels,
+        defaultBuildProviderId: this.defaultBuildProviderId || this.type,
         providerConfigs: serializedProviders,
       })
     );
@@ -1756,6 +2156,24 @@ export class AIProvider {
     if (Number.isFinite(Number(d.maxTokens)) && Number(d.maxTokens) > 0) this.maxTokens = Math.round(Number(d.maxTokens));
     if (Number.isFinite(Number(d.topP))) this.topP = Math.max(0, Math.min(1, Number(d.topP)));
     if (Number.isFinite(Number(d.contextWindow)) && Number(d.contextWindow) >= 2048) this.contextWindow = Math.round(Number(d.contextWindow));
+    if (['auto', ...Object.values(MODEL_TIERS)].includes(d.reliabilityTier)) {
+      this.reliabilityTier = d.reliabilityTier;
+    }
+    if (typeof d.thinkingBudget === 'string') {
+      this.thinkingBudget = normalizeThinkingLevel(d.thinkingBudget);
+    }
+    if (typeof d.disableThinking === 'boolean') {
+      this.disableThinking = d.disableThinking;
+    }
+    if (Object.values(CONTEXT_BUDGET_MODES).includes(d.contextBudgetMode)) {
+      this.contextBudgetMode = d.contextBudgetMode;
+    }
+    if (d.customContextWindow !== undefined) {
+      this.customContextWindow = d.customContextWindow === null ? null : clampContextTokens(d.customContextWindow);
+    }
+    if (typeof d.simulationScenario === 'string') {
+      this.simulationScenario = normalizeSimulationScenario(d.simulationScenario);
+    }
 
     if (d.roleModels && typeof d.roleModels === 'object') {
       for (const k of ['build', 'quick', 'planning', 'vision']) {
@@ -1763,6 +2181,11 @@ export class AIProvider {
       }
     }
     if (!this.roleModels.build && this.model) this.roleModels.build = this.model;
+    if (typeof d.defaultBuildProviderId === 'string' && this.providerConfigs[d.defaultBuildProviderId]) {
+      this.defaultBuildProviderId = d.defaultBuildProviderId;
+    } else {
+      this.defaultBuildProviderId = this.type;
+    }
 
     // Backwards-compatibility sync into active providerConfig
     const activeCfg = this.providerConfigs[this.type];

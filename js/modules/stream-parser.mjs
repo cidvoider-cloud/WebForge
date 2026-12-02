@@ -125,6 +125,34 @@ export function applyStructuredFileOps(vfs, rawText) {
   return vfs;
 }
 
+function matchFileHeaderLine(line) {
+  const s = String(line || '').trim();
+  if (!s) return null;
+
+  // Standard & heading variants: ### FILE: path, ## FILE: path, #### FILE: path, **FILE: path**, FILE: path
+  const std = s.match(/^(?:#{1,6}\s*|\*\*)?FILE:\s*(.+?)(?:\*\*)?\s*$/i);
+  if (std) {
+    const p = sanitizeVfsPath(std[1]);
+    if (p) return { path: p, inlineFence: false };
+  }
+
+  // Fenced code info strings carrying an explicit filename:
+  // ```jsx filename="src/App.jsx"  or  ```tsx file=src/App.tsx  or  ```jsx path="src/App.jsx"  or  ```jsx src/App.jsx
+  const fenceAttr = s.match(/^```[a-z0-9_-]*\s+(?:file(?:name)?|path)\s*=\s*["']?([^"'\s`]+)["']?/i);
+  if (fenceAttr) {
+    const p = sanitizeVfsPath(fenceAttr[1]);
+    if (p) return { path: p, inlineFence: true };
+  }
+
+  const fenceBare = s.match(/^```(?:[a-z0-9_-]+)?\s+([A-Za-z0-9_./-]+\.(?:jsx|tsx|js|ts|mjs|css|html|json|svg|md))\s*$/i);
+  if (fenceBare) {
+    const p = sanitizeVfsPath(fenceBare[1]);
+    if (p) return { path: p, inlineFence: true };
+  }
+
+  return null;
+}
+
 export function extractMarkdownFileBlocks(rawText, opts = {}) {
   const includePartial = opts.includePartial !== false;
   const codeText = splitReasoningContent(rawText).content;
@@ -134,34 +162,38 @@ export function extractMarkdownFileBlocks(rawText, opts = {}) {
   let i = 0;
 
   while (i < lines.length) {
-    const headerMatch = lines[i].match(/^###\s*FILE:\s*(.+?)\s*$/);
-    if (!headerMatch) {
+    const header = matchFileHeaderLine(lines[i]);
+    if (!header) {
       i++;
       continue;
     }
-    const path = sanitizeVfsPath(headerMatch[1]);
-    i++;
-
+    const { path, inlineFence } = header;
     let openIdx = -1;
     let nextHeaderIdx = lines.length;
-    for (let j = i; j < lines.length; j++) {
-      if (/^###\s*FILE:\s*/.test(lines[j])) {
-        nextHeaderIdx = j;
-        break;
+
+    if (inlineFence) {
+      openIdx = i;
+    } else {
+      i++;
+      for (let j = i; j < lines.length; j++) {
+        if (matchFileHeaderLine(lines[j])) {
+          nextHeaderIdx = j;
+          break;
+        }
+        if (/^\s*```/.test(lines[j])) {
+          openIdx = j;
+          break;
+        }
       }
-      if (/^\s*```/.test(lines[j])) {
-        openIdx = j;
-        break;
+      if (openIdx === -1 || !path) {
+        i = nextHeaderIdx;
+        continue;
       }
-    }
-    if (openIdx === -1 || !path) {
-      i = nextHeaderIdx;
-      continue;
     }
 
     let sectionEndIdx = lines.length;
     for (let j = openIdx + 1; j < lines.length; j++) {
-      if (/^###\s*FILE:\s*/.test(lines[j])) {
+      if (matchFileHeaderLine(lines[j])) {
         sectionEndIdx = j;
         break;
       }
@@ -194,6 +226,77 @@ export function extractMarkdownFileBlocks(rawText, opts = {}) {
   return blocks;
 }
 
+export function getTruncatedFilePaths(rawText) {
+  const mdTruncated = extractMarkdownFileBlocks(rawText, { includePartial: true })
+    .filter((b) => !b.complete)
+    .map((b) => b.path);
+
+  const codeText = splitReasoningContent(rawText).content;
+  const wfTruncated = [];
+  const openRe = /<wf-write\s+path=["']([^"']+)["']\s*>/gi;
+  let m;
+  while ((m = openRe.exec(codeText)) !== null) {
+    const after = codeText.slice(m.index + m[0].length);
+    if (!/<\/wf-write>/i.test(after)) {
+      const p = sanitizeVfsPath(m[1]);
+      if (p) wfTruncated.push(p);
+    }
+  }
+
+  return [...new Set([...mdTruncated, ...wfTruncated])];
+}
+
+export function hasTruncatedFileBlock(rawText) {
+  return getTruncatedFilePaths(rawText).length > 0;
+}
+
+/**
+ * Cleans up stale starter entry files when a model switches extensions (e.g. App.jsx -> App.tsx)
+ * or writes a standalone index.html site over a React starter template.
+ */
+export function reconcileUpdatedVfs(prevVfs = {}, updatedPaths = [], nextVfs = {}) {
+  const changed = new Set(Array.isArray(updatedPaths) ? updatedPaths : []);
+  if (!changed.size) return nextVfs;
+
+  const hasAppTsx = changed.has('src/App.tsx');
+  const hasAppJsx = changed.has('src/App.jsx');
+  if (hasAppTsx && !hasAppJsx && nextVfs['src/App.jsx'] !== undefined) {
+    delete nextVfs['src/App.jsx'];
+  } else if (hasAppJsx && !hasAppTsx && nextVfs['src/App.tsx'] !== undefined) {
+    delete nextVfs['src/App.tsx'];
+  }
+
+  const hasMainTsx = changed.has('src/main.tsx');
+  const hasMainJsx = changed.has('src/main.jsx');
+  if (hasMainTsx && !hasMainJsx && nextVfs['src/main.jsx'] !== undefined) {
+    delete nextVfs['src/main.jsx'];
+  } else if (hasMainJsx && !hasMainTsx && nextVfs['src/main.tsx'] !== undefined) {
+    delete nextVfs['src/main.tsx'];
+  }
+
+  const touchedReactEntry =
+    changed.has('src/App.jsx') ||
+    changed.has('src/App.tsx') ||
+    changed.has('src/main.jsx') ||
+    changed.has('src/main.tsx') ||
+    [...changed].some((p) => p.startsWith('src/') && /\.(jsx|tsx|js|ts)$/i.test(p));
+
+  if (changed.has('index.html') && !touchedReactEntry) {
+    const html = String(nextVfs['index.html'] || '');
+    const looksStandaloneHtml =
+      /<!doctype\s+html|<html\b/i.test(html) &&
+      !/src=["']\/?src\/main\.(?:jsx|tsx)["']/i.test(html);
+    if (looksStandaloneHtml) {
+      delete nextVfs['src/main.jsx'];
+      delete nextVfs['src/main.tsx'];
+      delete nextVfs['src/App.jsx'];
+      delete nextVfs['src/App.tsx'];
+    }
+  }
+
+  return nextVfs;
+}
+
 export function getParsedFilePaths(rawText, opts = {}) {
   const structured = parseStructuredFileOps(rawText, opts);
   const paths = [
@@ -222,19 +325,19 @@ export function detectActiveWritingFile(text) {
   let lastPath = null;
   let lastIndex = -1;
 
-  const mdRe = /(?:^|\n)###\s*FILE:\s*([^\n]+)/g;
-  let m;
-  while ((m = mdRe.exec(src)) !== null) {
-    if (m.index >= lastIndex) {
-      const p = sanitizeVfsPath(m[1]);
-      if (p) {
-        lastIndex = m.index;
-        lastPath = p;
-      }
+  const lines = String(src || '').replace(/\r\n/g, '\n').split('\n');
+  let offset = 0;
+  for (const line of lines) {
+    const hdr = matchFileHeaderLine(line);
+    if (hdr && hdr.path && offset >= lastIndex) {
+      lastIndex = offset;
+      lastPath = hdr.path;
     }
+    offset += line.length + 1;
   }
 
   const wfRe = /<wf-write\s+path=["']([^"']+)["']\s*>/gi;
+  let m;
   while ((m = wfRe.exec(src)) !== null) {
     if (m.index >= lastIndex) {
       const p = sanitizeVfsPath(m[1]);

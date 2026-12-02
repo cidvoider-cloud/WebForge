@@ -6,7 +6,24 @@
     "dev": "node tools/serve.mjs 3000",
     "start": "node tools/serve.mjs 3000",
     "check": "node tools/preflight-check.mjs --repair",
-    "build": "node --check tools/serve.mjs && node --check tools/search-engine.mjs && node --check tools/preflight-check.mjs && node --check js/main.mjs && for f in js/modules/*.mjs src/components/settings/*.mjs; do node --check \"$f\" || exit 1; done && node --check js/check-wizard-footer.js",
-    "lint": "node js/check-wizard-footer.js"
+    "build:editor": "node scripts/build-editor.mjs",
+    "check:look": "node scripts/check-look.mjs",
+    "build": "npm run build:editor && node --check tools/serve.mjs && node --check tools/search-engine.mjs && node --check tools/preflight-check.mjs && node --check tools/check-core-stack-agnostic.mjs && node --check scripts/build-editor.mjs && node --check scripts/check-look.mjs && node --check js/main.mjs && for f in core/*.mjs storage/*.mjs stacks/*.mjs stacks/react-sandbox/*.mjs js/modules/*.mjs src/components/settings/*.mjs src/components/chat/*.mjs src/components/chat/vendor/kokonut/*.mjs; do node --check \"$f\" || exit 1; done && node --check js/check-wizard-footer.js",
+    "lint": "node js/check-wizard-footer.js && node tools/check-core-stack-agnostic.mjs && node scripts/check-look.mjs"
+  },
+  "dependencies": {
+    "@radix-ui/react-dropdown-menu": "2.2.1",
+    "@tailwindcss/cli": "4.3.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "clsx": "2.1.1",
+    "esbuild": "0.25.0",
+    "esbuild-wasm": "0.25.0",
+    "lucide-react": "1.84.0",
+    "motion": "14.14.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.1",
+    "tailwindcss": "4.3.5"
   }
 }

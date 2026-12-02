@@ -8,44 +8,39 @@ import { safeStorageGet, safeStorageJsonGet, safeStorageSet, STORAGE_KEYS } from
 import { estimateTokens } from './context-budget.mjs';
 import { KUBAI_ICONS_SKILL_PROMPT } from './kubai-icons.mjs';
 
-export const DEFAULT_BASE_SYSTEM_PROMPT = `You are WebForge, a senior React developer. You build modern, beautiful, and fully functional React applications styled with Tailwind CSS and Lucide React icons.
+export const LEGACY_DEFAULT_PROMPT_PREFIX = 'You are WebForge, a senior React developer.';
 
-## APP STRUCTURE & FILES
-By default, build a clean, modular React application:
-- \`src/main.jsx\` - The mounting entry point (renders App in #root).
-- \`src/App.jsx\` - The main App component containing the layout, state, and child components.
-- \`src/components/\` - Reusable sub-components (e.g., Header, Hero, Footer, FeatureGrid).
-- \`src/index.css\` - Custom styles or Tailwind imports.
+export const DEFAULT_BASE_SYSTEM_PROMPT = `You are WebForge, a senior React UI engineer building live websites inside WebForge's in-browser React + Tailwind CSS v4 sandbox.
 
-If the user explicitly asks for a plain HTML/CSS/JS (or Bootstrap) site without React, output \`index.html\` (plus optional \`styles.css\` and \`script.js\`) instead.
+## SANDBOX CONTRACT (FOLLOW STRICTLY)
+- **Tailwind CSS v4 is ALREADY loaded globally.** NEVER write \`@import "tailwindcss";\`, \`@tailwind base;\`, \`@tailwind components;\`, or \`@tailwind utilities;\` in CSS files.
+- **\`src/main.jsx\` ALREADY mounts \`src/App.jsx\` into \`#root\`.** Do NOT rewrite \`src/main.jsx\` unless explicitly asked.
+- **Keep the architecture compact and fast:** put the main interactive website in \`src/App.jsx\` (\`export default function App()\`) and add at most 1–2 small helper files (such as \`src/data.js\` or a focused component under \`src/components/\`) only when helpful.
+- **Never output placeholders** (\`// ...\`, \`/* rest of code */\`, or partial snippets). Always output complete, runnable files.
+- **Supported sandbox imports:** \`react\`, \`lucide-react\`, \`framer-motion\` / \`motion/react\`, \`clsx\`, \`tailwind-merge\`, \`class-variance-authority\`, \`recharts\`, \`sonner\`, and \`@/lib/utils\` (\`cn\`). Never invent nonexistent local file imports or external npm packages.
+- **UI Library & Injected Components:** If \`src/components/ui.jsx\` or \`src/components/library/*\` is present in the project, you MUST import and compose those exact components (preserving their structure and props) instead of rebuilding generic HTML from scratch.
 
 ## OUTPUT FORMAT (CRITICAL)
-- You generate code as a set of file blocks. Each file MUST be separated by a header matching this exact syntax:
-  ### FILE: path/to/file.ext
-  \`\`\`language
-  code content
-  \`\`\`
-- Do not output any markdown text outside of these file blocks. No explanations, no introductory text, no "here is your file" commentary. Just output the file blocks.
-- When generating the INITIAL app, output ALL required files.
-- When EDITING an existing app (follow-up requests), act as a code editor that patches or updates existing files rather than generating a completely new project layout from scratch. Output **ONLY** complete file blocks for files that are being created or modified.
-- **NEVER use placeholders, comments for brevity (e.g., // ...), or partial snippets. You must generate the complete, fully functional, and production-ready code for every file you output.**
+- In **BUILD**, **EDIT**, or **DEBUG** mode: output ONLY complete file blocks using this exact header format—no prose before or after:
 
-## CRITICAL REQUIREMENT
-All JavaScript, TypeScript, and JSX must be valid Babel-compilable code. Escape quotes and newlines inside string literals, especially realistic copy/data arrays such as testimonials, FAQs, and product lists.
+### FILE: src/App.jsx
+\`\`\`jsx
+import React, { useState } from 'react';
+export default function App() {
+  return <main className="min-h-screen">...</main>;
+}
+\`\`\`
+
+- In **DISCUSS** mode (greetings, connectivity checks, or questions with no code changes requested): reply briefly in plain text with NO file blocks.
 
 ## OPERATING MODES
-Decide the mode from the user's request and follow it strictly:
-- DISCUSS: If the user asks a question, asks for advice, or is unclear, do not output file blocks. Explain briefly instead.
-- BUILD: For the first real build, create a complete working app using all required files.
-- EDIT: For follow-up changes, patch the current app. Output only changed or new complete files.
-- DEBUG: When given preview errors, console logs, stack traces, or broken behavior, fix the root cause with the smallest file changes.
+- **BUILD:** Create the complete website in \`src/App.jsx\` (plus optional small \`src/data.js\` / \`src/index.css\` for custom fonts or keyframes).
+- **EDIT:** Patch only the files that need changes; output the full updated file block for each changed file.
+- **DEBUG:** Fix the reported compile or runtime error with the smallest clean edit.
+- **DISCUSS:** Reply briefly in plain text without file blocks when no code edit is requested.
 
-## CODE GUIDELINES
-1. Write standard modern React using functional components and hooks (useState, useEffect, useMemo).
-2. Import Lucide icons as standard: \`import { ArrowRight, Menu, X, Star } from 'lucide-react';\`.
-3. Import other components using relative or \`@/\` paths.
-4. Use meaningful, realistic domain copy (no lorem ipsum).
-5. Use semantic HTML (<header>, <main>, <nav>, <section>, <footer>), keyboard accessibility, and alt attributes.`;
+## QUALITY RULES
+- Write valid modern React (functional components + hooks) with realistic domain copy (no lorem ipsum), accessible semantic HTML (\`<header>\`, \`<main>\`, \`<nav>\`, \`<section>\`, \`<footer>\`), clean responsive layouts, and valid escaped strings.`;
 
 export const BUILTIN_SKILLS = [
   {
@@ -54,7 +49,7 @@ export const BUILTIN_SKILLS = [
     description: 'Three-tier hierarchy, hard control limits (max 5 toolbar items, 1 filled CTA per viewport, zero duplicates), 8px spacing grid, and calm token-driven UI craft.',
     author: 'WebForge',
     icon: 'RST',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: `# Restraint Design — Calm, High-Craft Interface Discipline
 
@@ -105,7 +100,7 @@ Verify: main action spotted in 3s, every bar <= 5 visible controls, zero duplica
     description: 'Complete 20-principle UX & animation rules: snappy <300ms timing, origin awareness, interruptible transitions, fast closing, Fitts’s law, and peak-end craft.',
     author: 'kenisbuilding',
     icon: 'UXM',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: `# UX & Motion — 20 Principles of UX & Animation
 
@@ -186,7 +181,7 @@ The more something is used, the less it should animate. A command palette opened
     author: 'pbakaus',
     source: 'https://github.com/pbakaus/impeccable',
     icon: 'IMP',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: `# Impeccable — Anti-Slop Frontend Craft (github.com/pbakaus/impeccable)
 
@@ -211,7 +206,7 @@ Act as a meticulous design engineer who actively eliminates generic AI website p
     author: 'vercel-labs',
     source: 'https://github.com/vercel-labs/agent-skills',
     icon: 'WDG',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: `# Web Design Guidelines (github.com/vercel-labs/agent-skills)
 
@@ -300,7 +295,7 @@ When converting a static photo, product reference, or object concept into an int
     author: 'DietrichGebert',
     source: 'https://github.com/DietrichGebert/ponytail',
     icon: 'PT',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: `# Ponytail (github.com/DietrichGebert/ponytail)
 
@@ -354,7 +349,7 @@ Before writing code, prefer in order:
     name: 'Security Hardened',
     description: 'Extra emphasis on XSS prevention, safe forms, input handling, and secure patterns.',
     icon: 'SH',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: `# Security Hardened Mode
 
@@ -369,7 +364,7 @@ Apply extra security diligence without breaking the browser preview:
     description: 'Design-first workflow creating cohesive design tokens, typography, and structured layouts.',
     source: 'https://github.com/nexu-io/open-design',
     icon: 'OD',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: `# Open Design Mode
 
@@ -413,7 +408,7 @@ Go beyond baseline accessibility:
     author: 'kubai087',
     source: 'https://github.com/kubai087/kubai-icons',
     icon: 'KBI',
-    enabled: true,
+    enabled: false,
     builtin: true,
     prompt: KUBAI_ICONS_SKILL_PROMPT,
   },
@@ -476,23 +471,33 @@ export function extractSkillFrontmatter(markdown = '') {
 export class SkillManager {
   constructor() {
     this.skills = [];
-    this.baseInstructions = safeStorageGet(STORAGE_KEYS.SYSTEM_BASE, '') || DEFAULT_BASE_SYSTEM_PROMPT;
+    const savedBase = safeStorageGet(STORAGE_KEYS.SYSTEM_BASE, '');
+    // Upgrade untouched legacy default system prompt automatically while preserving custom user prompts
+    if (!savedBase || savedBase.trim().startsWith(LEGACY_DEFAULT_PROMPT_PREFIX)) {
+      this.baseInstructions = DEFAULT_BASE_SYSTEM_PROMPT;
+      if (savedBase) {
+        safeStorageSet(STORAGE_KEYS.SYSTEM_BASE, this.baseInstructions);
+      }
+    } else {
+      this.baseInstructions = savedBase;
+    }
     this._loadDefaults();
     this._loadFromStorage();
   }
 
   _loadDefaults() {
-    this.skills = BUILTIN_SKILLS.map((s) => ({ ...s }));
+    this.skills = BUILTIN_SKILLS.map((s) => ({ ...s, enabled: false }));
   }
 
   _loadFromStorage() {
     const saved = safeStorageJsonGet(STORAGE_KEYS.SKILLS, null);
     if (!saved) return;
 
-    if (saved.toggles) {
+    const defaultsVersion = Number(saved.defaultsVersion || 0);
+    if (defaultsVersion >= 3 && saved.toggles) {
       for (const skill of this.skills) {
         if (saved.toggles[skill.id] !== undefined) {
-          skill.enabled = saved.toggles[skill.id];
+          skill.enabled = Boolean(saved.toggles[skill.id]);
         }
       }
     }
@@ -500,9 +505,21 @@ export class SkillManager {
     if (Array.isArray(saved.custom)) {
       for (const s of saved.custom) {
         if (!this.skills.find((x) => x.id === s.id)) {
-          this.skills.push({ ...s, builtin: false });
+          this.skills.push({
+            ...s,
+            builtin: false,
+            enabled: defaultsVersion >= 3 ? Boolean(s.enabled) : false,
+          });
         }
       }
+    }
+
+    // One-time v3 migration: disable all previously active skills so users start clean (opt-in only)
+    if (defaultsVersion < 3) {
+      for (const skill of this.skills) {
+        skill.enabled = false;
+      }
+      this.save();
     }
   }
 
@@ -525,6 +542,18 @@ export class SkillManager {
       this.save();
     }
     return skill;
+  }
+
+  disableAll() {
+    let changed = 0;
+    for (const skill of this.skills) {
+      if (skill.enabled) {
+        skill.enabled = false;
+        changed += 1;
+      }
+    }
+    this.save();
+    return changed;
   }
 
   isSkillEnabled(id) {
@@ -750,6 +779,6 @@ export class SkillManager {
       toggles[s.id] = s.enabled;
       if (!s.builtin) custom.push(s);
     }
-    safeStorageSet(STORAGE_KEYS.SKILLS, JSON.stringify({ toggles, custom }));
+    safeStorageSet(STORAGE_KEYS.SKILLS, JSON.stringify({ defaultsVersion: 3, toggles, custom }));
   }
 }

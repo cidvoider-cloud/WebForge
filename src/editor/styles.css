@@ -1,0 +1,96 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *, .dark, .dark *));
+
+@source "../components/kokonut/**/*.{ts,tsx}";
+@source "../components/ui/**/*.{ts,tsx}";
+@source "./**/*.{ts,tsx}";
+@source "../../dev/editor.html";
+
+/*
+ * Scoped Tailwind v4 Preflight restricted strictly to `.wf-kokonut-root`
+ * so WebForge's Home Dashboard (`#homeView`) stays 100% untouched while
+ * every Editor surface and `/dev/editor` gallery receives authentic Kokonut styling.
+ */
+@layer base {
+  .wf-kokonut-root,
+  .wf-kokonut-root *,
+  .wf-kokonut-root ::after,
+  .wf-kokonut-root ::before,
+  .wf-kokonut-root ::backdrop {
+    box-sizing: border-box;
+    border: 0 solid;
+    margin: 0;
+    padding: 0;
+  }
+
+  .wf-kokonut-root {
+    font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    tab-size: 4;
+  }
+
+  .wf-kokonut-root button,
+  .wf-kokonut-root input,
+  .wf-kokonut-root optgroup,
+  .wf-kokonut-root select,
+  .wf-kokonut-root textarea {
+    font: inherit;
+    font-feature-settings: inherit;
+    font-variation-settings: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    background-color: transparent;
+    border-radius: 0;
+  }
+
+  .wf-kokonut-root button,
+  .wf-kokonut-root [role="button"] {
+    cursor: pointer;
+  }
+
+  .wf-kokonut-root button:disabled {
+    cursor: default;
+  }
+
+  .wf-kokonut-root textarea {
+    resize: vertical;
+  }
+
+  .wf-kokonut-root img,
+  .wf-kokonut-root svg,
+  .wf-kokonut-root video,
+  .wf-kokonut-root canvas {
+    display: block;
+    vertical-align: middle;
+  }
+
+  .wf-kokonut-root img,
+  .wf-kokonut-root video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .wf-kokonut-root ol,
+  .wf-kokonut-root ul,
+  .wf-kokonut-root menu {
+    list-style: none;
+  }
+
+  .wf-kokonut-root a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+
+  .wf-kokonut-root code,
+  .wf-kokonut-root kbd,
+  .wf-kokonut-root samp,
+  .wf-kokonut-root pre {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 1em;
+  }
+}

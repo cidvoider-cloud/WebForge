@@ -24,7 +24,7 @@ export const SETTINGS_NAV_GROUPS = [
         label: 'Default models',
         icon: 'layers',
         masterDetail: false,
-        keywords: ['build', 'quick', 'planning', 'vision', 'temperature', 'top-p', 'max tokens', 'context window', 'generation'],
+        keywords: ['build', 'quick', 'planning', 'vision', 'temperature', 'top-p', 'max tokens', 'context window', 'context budget', 'auto', 'thinking', 'reasoning', 'xhigh', 'reliability', 'generation'],
       },
       {
         id: 'local-models',
@@ -46,7 +46,7 @@ export const SETTINGS_NAV_GROUPS = [
         label: 'Agent',
         icon: 'bot',
         masterDetail: false,
-        keywords: ['sub-agents', 'parallel', 'web search', 'grounding', 'test search'],
+        keywords: ['sub-agents', 'parallel', 'web search', 'grounding', 'test search', 'pipeline v2', 'diagnostics', 'slot assembly', 'checkpoints'],
       },
       {
         id: 'skills',

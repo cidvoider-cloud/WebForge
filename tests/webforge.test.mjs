@@ -368,7 +368,8 @@ test('search-engine parses DuckDuckGo HTML/Lite, unwraps redirects, and ranks Gi
 test('web-search extracts clean queries, honors /search command, and formats grounding context', () => {
   assert.equal(extractSearchQuery('/search Tailwind CSS v4 release notes'), 'Tailwind CSS v4 release notes');
   assert.equal(extractSearchQuery('Please build a modern website for Kyoto specialty coffee roasters'), 'Kyoto specialty coffee roasters');
-  assert.equal(shouldAutoRunWebSearch({ enabled: false, userMessage: '/search vite 6' }), true);
+  assert.equal(shouldAutoRunWebSearch({ enabled: false, userMessage: '/search vite 6' }), false);
+  assert.equal(shouldAutoRunWebSearch({ enabled: true, userMessage: '/search vite 6' }), true);
   assert.equal(shouldAutoRunWebSearch({ enabled: true, userMessage: 'DEBUG MODE: fix crash' }), false);
 
   const formatted = formatSearchResultsForPrompt({
@@ -460,8 +461,9 @@ test('SkillManager includes official Ponytail skill by default and supports GitH
   const sm = new SkillManager();
   const ponytail = sm.skills.find((s) => s.id === 'ponytail');
   assert.ok(ponytail, 'Ponytail skill should be built in');
-  assert.equal(ponytail.enabled, true);
+  assert.equal(ponytail.enabled, false, 'Lean defaults keep optional skills opt-in');
   assert.match(ponytail.source, /DietrichGebert\/ponytail/i);
+  sm.toggle('ponytail');
   assert.ok(sm.getSystemPrompt().includes('/ponytail lite|full|ultra'));
 
   assert.equal(parseGitHubInput('https://github.com/dietrichgebert/ponytail/blob/main/.openclaw/skills/ponytail/SKILL.md').kind, 'file');
@@ -1379,15 +1381,15 @@ test('agent-activity computes SVG token ring geometry, thresholds, and Lovable t
 
 test('Newly imported 5 GitHub repository skills and 20-principle UX & Motion skill have expected defaults and prompts', () => {
   localStorage.clear();
-  // Simulate existing user storage with only legacy toggles saved
-  localStorage.setItem('wf_skills', JSON.stringify({ toggles: { ponytail: false }, custom: [] }));
+  // Simulate existing user storage on v3 with explicit manual opt-in toggles
+  localStorage.setItem('wf_skills', JSON.stringify({ defaultsVersion: 3, toggles: { ponytail: false, 'ux-motion': true, impeccable: true }, custom: [] }));
   const sm = new SkillManager();
 
   const byId = new Map(sm.skills.map((s) => [s.id, s]));
   assert.equal(byId.get('ponytail')?.enabled, false, 'Preserves existing user toggle customizations');
   assert.equal(byId.get('ux-motion')?.enabled, true);
   assert.equal(byId.get('impeccable')?.enabled, true);
-  assert.equal(byId.get('web-design-guidelines')?.enabled, true);
+  assert.equal(byId.get('web-design-guidelines')?.enabled, false);
   assert.equal(byId.get('awesome-design-md')?.enabled, false);
   assert.equal(byId.get('chrome-devtools-perf')?.enabled, false);
   assert.equal(byId.get('img2threejs')?.enabled, false);
@@ -1409,7 +1411,6 @@ test('Newly imported 5 GitHub repository skills and 20-principle UX & Motion ski
   const compiled = sm.getSystemPrompt();
   assert.ok(compiled.includes('UX & Motion — 20 Principles'));
   assert.ok(compiled.includes('pbakaus/impeccable'));
-  assert.ok(compiled.includes('vercel-labs/agent-skills'));
 });
 
 test('DESIGN.md presets from VoltAgent/awesome-design-md register with live elements and AI rules', async () => {
@@ -2209,7 +2210,8 @@ test('Restraint Design skill is enabled by default and WebForge chrome respects 
   const sm = new SkillManager();
   const restraint = sm.skills.find((s) => s.id === 'restraint-design');
   assert.ok(restraint, 'restraint-design built-in skill must exist');
-  assert.equal(restraint.enabled, true, 'restraint-design skill must be enabled by default');
+  assert.equal(restraint.enabled, false, 'restraint-design skill is opt-in under lean defaults');
+  sm.toggle('restraint-design');
   const compiled = sm.getSystemPrompt();
   assert.ok(compiled.includes('THE THREE TIERS') || compiled.includes('The Three Tiers'));
   assert.ok(compiled.includes('Hard Limits'));
@@ -2314,7 +2316,7 @@ test('Full-page Cherry Studio Settings replaces modals, exports all 11 shared pr
 
   // 5. Multi-provider persistence in unchanged wf_provider storage key
   const provider = new AIProvider();
-  const custom = provider.addCustomProvider({ name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', apiKey: 'gsk_test' });
+  const custom = provider.addCustomProvider({ name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', apiKey: 'example-value' });
   assert.ok(custom.id);
   provider.addManualModel(custom.id, { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B', contextLength: 131072 });
   provider.setRoleModel('build', 'llama-3.3-70b-versatile', custom.id);
@@ -2702,7 +2704,7 @@ test('Model provider catalog pins Strata first among Local Runtimes and includes
 
   const localIds = presetIds.filter((id) => PROVIDER_PRESETS[id].group === 'local');
   assert.equal(localIds[0], 'strata', 'Strata must be pinned #1 in Local Runtimes');
-  assert.equal(PROVIDER_PRESETS.strata.baseUrl, 'http://127.0.0.1:8080/v1');
+  assert.equal(PROVIDER_PRESETS.strata.baseUrl, 'http://127.0.0.1:9880/v1');
   assert.deepEqual(
     PROVIDER_PRESETS.strata.supportedProtocols,
     ['openai-chat', 'anthropic-messages', 'openai-responses'],
@@ -2742,7 +2744,7 @@ test('Model provider catalog pins Strata first among Local Runtimes and includes
   // 1) OpenAI Chat Completions
   provider.updateProvider('strata', { protocol: 'openai-chat' });
   const oaiReq = provider.buildChatRequest('You are concise.', 'Say hi.', [], { model: 'qwen3-coder-30b' });
-  assert.equal(oaiReq.url, 'http://127.0.0.1:8080/v1/chat/completions');
+  assert.equal(oaiReq.url, 'http://127.0.0.1:9880/v1/chat/completions');
   assert.equal(oaiReq.headers.Authorization, 'Bearer strata-test-key');
   assert.equal(oaiReq.body.messages.length, 2);
   const oaiChunk = provider.parseSseLine(
@@ -2754,7 +2756,7 @@ test('Model provider catalog pins Strata first among Local Runtimes and includes
   // 2) Anthropic Messages
   provider.updateProvider('strata', { protocol: 'anthropic-messages' });
   const antReq = provider.buildChatRequest('You are concise.', 'Say hi.', [], { model: 'strata-moe-70b' });
-  assert.equal(antReq.url, 'http://127.0.0.1:8080/v1/messages');
+  assert.equal(antReq.url, 'http://127.0.0.1:9880/v1/messages');
   assert.equal(antReq.headers['x-api-key'], 'strata-test-key');
   assert.equal(antReq.headers['anthropic-version'], '2023-06-01');
   assert.equal(antReq.body.system, 'You are concise.');
@@ -2773,7 +2775,7 @@ test('Model provider catalog pins Strata first among Local Runtimes and includes
   // 3) OpenAI Responses
   provider.updateProvider('strata', { protocol: 'openai-responses' });
   const respReq = provider.buildChatRequest('You are concise.', 'Say hi.', [], { model: 'gpt-5-codex' });
-  assert.equal(respReq.url, 'http://127.0.0.1:8080/v1/responses');
+  assert.equal(respReq.url, 'http://127.0.0.1:9880/v1/responses');
   assert.equal(respReq.body.instructions, 'You are concise.');
   assert.ok(Array.isArray(respReq.body.input) && respReq.body.input.length === 1);
   const respText = provider.parseSseLine(
@@ -2810,7 +2812,7 @@ test('Kubai Icons engine renders layered animated SVGs, provider marks, and ship
   const sm = new SkillManager();
   const kubaiSkill = sm.skills.find((s) => s.id === 'kubai-icons');
   assert.ok(kubaiSkill, 'Built-in Kubai Icons skill must be registered in SkillManager');
-  assert.equal(kubaiSkill.enabled, true, 'Kubai Icons skill should be enabled by default');
+  assert.equal(kubaiSkill.enabled, false, 'Kubai Icons skill is opt-in under lean defaults');
   assert.ok(kubaiSkill.prompt.includes('.kb-back') && KUBAI_ICONS_SKILL_PROMPT.includes('kubai087/kubai-icons'));
 });
 

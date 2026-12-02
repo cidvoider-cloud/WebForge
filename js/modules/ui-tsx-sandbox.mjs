@@ -549,7 +549,6 @@ export function buildTsxSandboxScript({
   var mount = document.getElementById('wfStageRoot');
   var React = window.React;
   var ReactDOM = window.ReactDOM;
-  var origCreateElement = React.createElement;
   function reportStatus(statusObj) {
     window.__wfPreviewStatus = statusObj;
     try {
@@ -560,75 +559,6 @@ export function buildTsxSandboxScript({
       }, statusObj || {}), '*');
     } catch (_) {}
   }
-
-  function isMotionValue(val) {
-    return Boolean(val && typeof val === 'object' && typeof val.get === 'function' && typeof val.set === 'function');
-  }
-  function sanitizeMotionChild(child) {
-    if (isMotionValue(child)) {
-      var v = child.get();
-      return v === undefined || v === null ? '' : String(v);
-    }
-    if (Array.isArray(child)) {
-      var changed = false;
-      var mapped = new Array(child.length);
-      for (var i = 0; i < child.length; i++) {
-        var next = sanitizeMotionChild(child[i]);
-        if (next !== child[i]) changed = true;
-        mapped[i] = next;
-      }
-      return changed ? mapped : child;
-    }
-    return child;
-  }
-  function unwrapMotionStyle(styleObj) {
-    if (!styleObj || typeof styleObj !== 'object') return styleObj;
-    var out = {};
-    for (var k in styleObj) {
-      var val = styleObj[k];
-      out[k] = (val && typeof val === 'object' && typeof val.get === 'function') ? val.get() : val;
-    }
-    return out;
-  }
-  function safeCreateElement(type, props) {
-    if (type === undefined || type === null) {
-      type = 'div';
-    } else if (typeof type === 'object' && !type.$$typeof && typeof type.render !== 'function') {
-      type = typeof type.default === 'function' ? type.default : (typeof type.Root === 'function' ? type.Root : 'div');
-    }
-    var safeProps = props;
-    if (type === 'img' && props && typeof props.src === 'string') {
-      var imgSrc = props.src.trim();
-      var fallbackSvg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 200'%3E%3Crect width='320' height='200' fill='%23111827'/%3E%3Ccircle cx='240' cy='64' r='48' fill='%2310B981' fill-opacity='0.22'/%3E%3Crect x='24' y='132' width='136' height='10' rx='5' fill='%23fff' fill-opacity='0.18'/%3E%3Crect x='24' y='152' width='84' height='8' rx='4' fill='%23fff' fill-opacity='0.1'/%3E%3C/svg%3E";
-      if (!imgSrc || (imgSrc.charAt(0) === '/' && imgSrc.indexOf('//') !== 0 && imgSrc.indexOf('/assets/aistudio/') !== 0)) {
-        safeProps = Object.assign({}, props, { src: fallbackSvg });
-      } else if (!props.onError) {
-        safeProps = Object.assign({}, props, {
-          onError: function (e) {
-            if (e && e.currentTarget && e.currentTarget.src !== fallbackSvg) {
-              e.currentTarget.src = fallbackSvg;
-            }
-          }
-        });
-      }
-    }
-    if (safeProps && safeProps.style && typeof safeProps.style === 'object') {
-      var hasMvStyle = false;
-      for (var sk in safeProps.style) {
-        if (isMotionValue(safeProps.style[sk])) { hasMvStyle = true; break; }
-      }
-      if (hasMvStyle) {
-        safeProps = Object.assign({}, safeProps, { style: unwrapMotionStyle(safeProps.style) });
-      }
-    }
-    var args = [type, safeProps];
-    for (var i = 2; i < arguments.length; i++) {
-      args.push(sanitizeMotionChild(arguments[i]));
-    }
-    return origCreateElement.apply(React, args);
-  }
-  var SafeReact = Object.assign({}, React, { createElement: safeCreateElement });
-  var h = safeCreateElement;
 
   function showFallback(title, detail, stack, reasonCode) {
     reportStatus({
@@ -687,6 +617,88 @@ export function buildTsxSandboxScript({
     clearTimeout(window.__wfToastT);
     window.__wfToastT = setTimeout(function () { el.classList.remove('show'); }, 1800);
   }
+` + buildSharedPreviewShimCode() + buildTsxSandboxTailScript();
+}
+
+/**
+ * Shared in-iframe crash-safe shim factory used by both the UI Library component
+ * sandbox and the main workspace live preview runner.
+ */
+export function buildSharedPreviewShimCode() {
+  return `
+  window.__wfCreatePreviewShims = function(React, ReactDOM, opts) {
+    opts = opts || {};
+    var showToast = typeof opts.showToast === 'function' ? opts.showToast : function () {};
+    var origCreateElement = React.createElement;
+    var FALLBACK_IMG_SVG = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 200'%3E%3Crect width='320' height='200' fill='%23111827'/%3E%3Ccircle cx='240' cy='64' r='48' fill='%2310B981' fill-opacity='0.22'/%3E%3Crect x='24' y='132' width='136' height='10' rx='5' fill='%23fff' fill-opacity='0.18'/%3E%3Crect x='24' y='152' width='84' height='8' rx='4' fill='%23fff' fill-opacity='0.1'/%3E%3C/svg%3E";
+
+    function isMotionValue(val) {
+      return Boolean(val && typeof val === 'object' && typeof val.get === 'function' && typeof val.set === 'function');
+    }
+    function sanitizeMotionChild(child) {
+      if (isMotionValue(child)) {
+        var v = child.get();
+        return v === undefined || v === null ? '' : String(v);
+      }
+      if (Array.isArray(child)) {
+        var changed = false;
+        var mapped = new Array(child.length);
+        for (var i = 0; i < child.length; i++) {
+          var next = sanitizeMotionChild(child[i]);
+          if (next !== child[i]) changed = true;
+          mapped[i] = next;
+        }
+        return changed ? mapped : child;
+      }
+      return child;
+    }
+    function unwrapMotionStyle(styleObj) {
+      if (!styleObj || typeof styleObj !== 'object') return styleObj;
+      var out = {};
+      for (var k in styleObj) {
+        var val = styleObj[k];
+        out[k] = (val && typeof val === 'object' && typeof val.get === 'function') ? val.get() : val;
+      }
+      return out;
+    }
+    function safeCreateElement(type, props) {
+      if (type === undefined || type === null) {
+        type = 'div';
+      } else if (typeof type === 'object' && !type.$$typeof && typeof type.render !== 'function') {
+        type = typeof type.default === 'function' ? type.default : (typeof type.Root === 'function' ? type.Root : 'div');
+      }
+      var safeProps = props;
+      if (type === 'img' && props && typeof props.src === 'string') {
+        var imgSrc = props.src.trim();
+        if (!imgSrc || (imgSrc.charAt(0) === '/' && imgSrc.indexOf('//') !== 0 && imgSrc.indexOf('/assets/aistudio/') !== 0)) {
+          safeProps = Object.assign({}, props, { src: FALLBACK_IMG_SVG });
+        } else if (!props.onError) {
+          safeProps = Object.assign({}, props, {
+            onError: function (e) {
+              if (e && e.currentTarget && e.currentTarget.src !== FALLBACK_IMG_SVG) {
+                e.currentTarget.src = FALLBACK_IMG_SVG;
+              }
+            }
+          });
+        }
+      }
+      if (safeProps && safeProps.style && typeof safeProps.style === 'object') {
+        var hasMvStyle = false;
+        for (var sk in safeProps.style) {
+          if (isMotionValue(safeProps.style[sk])) { hasMvStyle = true; break; }
+        }
+        if (hasMvStyle) {
+          safeProps = Object.assign({}, safeProps, { style: unwrapMotionStyle(safeProps.style) });
+        }
+      }
+      var args = [type, safeProps];
+      for (var i = 2; i < arguments.length; i++) {
+        args.push(sanitizeMotionChild(arguments[i]));
+      }
+      return origCreateElement.apply(React, args);
+    }
+    var SafeReact = Object.assign({}, React, { createElement: safeCreateElement });
+    var h = safeCreateElement;
 
   // ── 1. cn() & clsx() & twMerge() ──
   function clsx() {
@@ -960,6 +972,7 @@ export function buildTsxSandboxScript({
       if (prop === '__esModule') return true;
       if (prop === 'default') return lucideProxy;
       if (typeof prop !== 'string') return undefined;
+      if (window.LucideReact && prop in window.LucideReact) return window.LucideReact[prop];
       if (prop === 'createLucideIcon') return function (n) { return makeIcon(n); };
       if (!iconCache[prop]) iconCache[prop] = makeIcon(prop);
       return iconCache[prop];
@@ -2128,74 +2141,7 @@ export function buildTsxSandboxScript({
 
   var uiProxy = makeSmartFallbackProxy(SHADCN_UI_EXPORTS);
 
-  // ── 6. Lazy Multi-File Module Registry & Resolver ──
-  var compiledModules = {};
-  var pendingAuxByKey = {};
-  var compilingSet = {};
-
-  function normalizeModPath(p) {
-    var s = String(p || '').trim().replace(/\\\\/g, '/').replace(/^\\.?\\//, '');
-    var parts = s.split('/');
-    var stack = [];
-    for (var i = 0; i < parts.length; i++) {
-      var seg = parts[i];
-      if (!seg || seg === '.') continue;
-      if (seg === '..') { if (stack.length) stack.pop(); }
-      else stack.push(seg);
-    }
-    return stack.join('/');
-  }
-
-  function stripExt(p) {
-    return String(p || '').replace(/\\.(tsx|ts|jsx|js|mjs|cjs)$/, '');
-  }
-
-  function resolveRelativePath(fromPath, relSpec) {
-    var base = normalizeModPath(fromPath);
-    var dir = base.indexOf('/') !== -1 ? base.slice(0, base.lastIndexOf('/')) : '';
-    return normalizeModPath((dir ? dir + '/' : '') + relSpec);
-  }
-
-  function registerPendingAux(af) {
-    if (!af || !af.code) return;
-    var norm = normalizeModPath(af.path || '');
-    var noExt = stripExt(norm);
-    var keys = [norm, noExt, '@/' + norm, '@/' + noExt];
-    if (noExt.endsWith('/index')) {
-      var dirKey = noExt.slice(0, -6);
-      keys.push(dirKey, '@/' + dirKey);
-    }
-    var base = noExt.split('/').pop();
-    if (base && base !== 'index') keys.push('__base:' + base);
-    // Also index trailing segments like components/foo or data/bar
-    var segs = noExt.split('/');
-    for (var i = 1; i < segs.length; i++) {
-      keys.push('__tail:' + segs.slice(i).join('/'));
-    }
-    for (var k = 0; k < keys.length; k++) {
-      if (keys[k] && !pendingAuxByKey[keys[k]]) pendingAuxByKey[keys[k]] = af;
-    }
-  }
-
-  function findPendingAux(spec, fromPath) {
-    var candidates = [];
-    if (spec.indexOf('./') === 0 || spec.indexOf('../') === 0) {
-      var rel = resolveRelativePath(fromPath, spec);
-      candidates.push(rel, stripExt(rel), stripExt(rel) + '/index');
-    }
-    var cleaned = stripExt(spec.replace(/^@\\//, ''));
-    candidates.push(spec, stripExt(spec), cleaned, cleaned + '/index', '__tail:' + cleaned);
-    var base = cleaned.split('/').pop();
-    if (base && base !== 'index') candidates.push('__base:' + base);
-    for (var i = 0; i < candidates.length; i++) {
-      var c = candidates[i];
-      if (compiledModules[c]) return { compiled: compiledModules[c] };
-      if (pendingAuxByKey[c]) return { pending: pendingAuxByKey[c], key: c };
-    }
-    return null;
-  }
-
-  function resolveModule(spec, fromPath) {
+  function resolveShimModule(spec) {
     spec = String(spec || '').trim();
     if (!spec) return uiProxy;
 
@@ -2210,25 +2156,18 @@ export function buildTsxSandboxScript({
       });
     }
 
-    // 1. Check already-compiled or lazily-compilable local/auxiliary files
-    var localHit = findPendingAux(spec, fromPath || PAYLOAD.sourcePath || '');
-    if (localHit) {
-      if (localHit.compiled) return localHit.compiled;
-      if (localHit.pending) {
-        var af = localHit.pending;
-        var auxId = normalizeModPath(af.path || localHit.key);
-        if (!compilingSet[auxId]) {
-          compilingSet[auxId] = true;
-          try {
-            var regPaths = [af.path, auxId, '@/' + auxId];
-            return compileAndLoad(af.code, af.path || 'aux.tsx', regPaths);
-          } catch (_e) {
-            // Fall through to shims if aux file fails to compile
-          } finally {
-            delete compilingSet[auxId];
-          }
-        }
-      }
+    if (spec === 'gsap') {
+      var g = window.gsap || {
+        registerPlugin: function () {},
+        context: function (fn) { try { if (fn) fn(); } catch (_e) {} return { revert: function () {} }; },
+        from: function () {}, to: function () {}, fromTo: function () {}, set: function () {},
+        timeline: function () { return { from: function () { return this; }, to: function () { return this; }, fromTo: function () { return this; }, kill: function () {} }; }
+      };
+      return { __esModule: true, default: g, gsap: g };
+    }
+    if (spec === 'gsap/ScrollTrigger') {
+      var st = window.ScrollTrigger || { refresh: function () {}, getAll: function () { return []; } };
+      return { __esModule: true, default: st, ScrollTrigger: st };
     }
 
     // 2. Core React & Styling Utilities
@@ -2511,8 +2450,28 @@ export function buildTsxSandboxScript({
     if (spec === 'cn' || spec.endsWith('/cn') || spec.indexOf('@/lib/utils') !== -1 || spec.indexOf('/lib/utils') !== -1 || spec.endsWith('/utils')) {
       return { __esModule: true, cn: cn, default: cn };
     }
-    if (spec.indexOf('/components/ui/') !== -1 || spec.indexOf('/ui/') !== -1) {
+    if (
+      spec.indexOf('/components/ui/') !== -1 ||
+      spec.indexOf('/components/base-ui/') !== -1 ||
+      spec.indexOf('/components/watermelon/') !== -1 ||
+      spec.indexOf('/ui/') !== -1
+    ) {
       return uiProxy;
+    }
+    if (spec.indexOf('@/assets/') === 0 || spec.indexOf('/assets/') !== -1) {
+      var AssetMark = function (props) {
+        var p = props || {};
+        return h(
+          'svg',
+          Object.assign(
+            { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, className: p.className || 'h-6 w-6' },
+            p
+          ),
+          h('rect', { x: 3, y: 3, width: 18, height: 18, rx: 4 }),
+          h('path', { d: 'M8 15L12 9L16 15' })
+        );
+      };
+      return { __esModule: true, default: AssetMark, LogoIcon: AssetMark, BrandMark: AssetMark };
     }
     if (spec.indexOf('/hooks/') !== -1) {
       return new Proxy({ __esModule: true }, {
@@ -2528,6 +2487,125 @@ export function buildTsxSandboxScript({
       });
     }
     return uiProxy;
+  }
+
+  return {
+    SafeReact: SafeReact,
+    h: h,
+    cn: cn,
+    clsx: clsx,
+    cva: cva,
+    lucideProxy: lucideProxy,
+    motionModule: motionModule,
+    uiProxy: uiProxy,
+    FALLBACK_IMG_SVG: FALLBACK_IMG_SVG,
+    resolveShimModule: resolveShimModule
+  };
+};
+`;
+}
+
+function buildTsxSandboxTailScript() {
+  return `
+  var __wfShims = window.__wfCreatePreviewShims(React, ReactDOM, { showToast: showToast });
+  var SafeReact = __wfShims.SafeReact;
+  var h = __wfShims.h;
+  var cn = __wfShims.cn;
+  var uiProxy = __wfShims.uiProxy;
+  var resolveShimModule = __wfShims.resolveShimModule;
+
+  // ── 6. Lazy Multi-File Module Registry & Resolver ──
+  var compiledModules = {};
+  var pendingAuxByKey = {};
+  var compilingSet = {};
+
+  function normalizeModPath(p) {
+    var s = String(p || '').trim().replace(/\\\\/g, '/').replace(/^\\.?\\//, '');
+    var parts = s.split('/');
+    var stack = [];
+    for (var i = 0; i < parts.length; i++) {
+      var seg = parts[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') { if (stack.length) stack.pop(); }
+      else stack.push(seg);
+    }
+    return stack.join('/');
+  }
+
+  function stripExt(p) {
+    return String(p || '').replace(/\\.(tsx|ts|jsx|js|mjs|cjs)$/, '');
+  }
+
+  function resolveRelativePath(fromPath, relSpec) {
+    var base = normalizeModPath(fromPath);
+    var dir = base.indexOf('/') !== -1 ? base.slice(0, base.lastIndexOf('/')) : '';
+    return normalizeModPath((dir ? dir + '/' : '') + relSpec);
+  }
+
+  function registerPendingAux(af) {
+    if (!af || !af.code) return;
+    var norm = normalizeModPath(af.path || '');
+    var noExt = stripExt(norm);
+    var keys = [norm, noExt, '@/' + norm, '@/' + noExt];
+    if (noExt.endsWith('/index')) {
+      var dirKey = noExt.slice(0, -6);
+      keys.push(dirKey, '@/' + dirKey);
+    }
+    var base = noExt.split('/').pop();
+    if (base && base !== 'index') keys.push('__base:' + base);
+    var segs = noExt.split('/');
+    for (var i = 1; i < segs.length; i++) {
+      keys.push('__tail:' + segs.slice(i).join('/'));
+    }
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k] && !pendingAuxByKey[keys[k]]) pendingAuxByKey[keys[k]] = af;
+    }
+  }
+
+  function findPendingAux(spec, fromPath) {
+    var candidates = [];
+    if (spec.indexOf('./') === 0 || spec.indexOf('../') === 0) {
+      var rel = resolveRelativePath(fromPath, spec);
+      candidates.push(rel, stripExt(rel), stripExt(rel) + '/index');
+    }
+    var cleaned = stripExt(spec.replace(/^@\\//, ''));
+    candidates.push(spec, stripExt(spec), cleaned, cleaned + '/index', '__tail:' + cleaned);
+    var base = cleaned.split('/').pop();
+    if (base && base !== 'index') candidates.push('__base:' + base);
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      if (compiledModules[c]) return { compiled: compiledModules[c] };
+      if (pendingAuxByKey[c]) return { pending: pendingAuxByKey[c], key: c };
+    }
+    return null;
+  }
+
+  function resolveModule(spec, fromPath) {
+    spec = String(spec || '').trim();
+    if (!spec) return uiProxy;
+    if (/\\.(css|scss|sass|less)$/.test(spec) || spec.indexOf('@fontsource/') === 0) return {};
+
+    var localHit = findPendingAux(spec, fromPath || PAYLOAD.sourcePath || '');
+    if (localHit) {
+      if (localHit.compiled) return localHit.compiled;
+      if (localHit.pending) {
+        var af = localHit.pending;
+        var auxId = normalizeModPath(af.path || localHit.key);
+        if (!compilingSet[auxId]) {
+          compilingSet[auxId] = true;
+          try {
+            var regPaths = [af.path, auxId, '@/' + auxId];
+            return compileAndLoad(af.code, af.path || 'aux.tsx', regPaths);
+          } catch (_e) {
+            // Fall through to shims if aux file fails to compile
+          } finally {
+            delete compilingSet[auxId];
+          }
+        }
+      }
+    }
+
+    return resolveShimModule(spec);
   }
 
   function compileAndLoad(sourceCode, filename, registerPaths) {

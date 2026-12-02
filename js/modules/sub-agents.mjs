@@ -8,16 +8,25 @@
 
 import { splitReasoningContent, parseStreamedVFS, getParsedFilePaths } from './stream-parser.mjs';
 
-export function shouldUseSubAgents({ mode, userMessage, existingFiles = {}, enabled = true, isResume = false }) {
+export function shouldUseSubAgents({
+  mode,
+  userMessage,
+  existingFiles = {},
+  enabled = false,
+  isResume = false,
+  hasComponentAttachments = false,
+  isSectionSwap = false,
+} = {}) {
   if (!enabled || isResume) return false;
+  if (hasComponentAttachments || isSectionSwap) return false;
   if (mode === 'DISCUSS' || mode === 'DEBUG') return false;
   const msg = String(userMessage || '').trim();
   if (!msg) return false;
 
-  // Always attempt sub-agents for fresh website builds
+  // When explicitly enabled by the user, run sub-agents for fresh website builds
   if (mode === 'BUILD') return true;
 
-  // Also trigger when the user explicitly requests a full rebuild / multi-page / multi-agent build
+  // Also trigger when explicitly enabled and user asks for a full rebuild
   if (/\b(build|create|redesign|rebuild|generate)\b.*\b(website|site|landing page|dashboard|store|portfolio|app)\b/i.test(msg)) {
     const fileCount = Object.keys(existingFiles || {}).length;
     return fileCount <= 3 || /\b(from scratch|complete redesign|full rebuild|sub-?agent|parallel)\b/i.test(msg);

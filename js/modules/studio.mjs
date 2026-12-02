@@ -22,11 +22,14 @@ import {
   applyStructuredFileOps,
   getParsedFilePaths,
   detectActiveWritingFile,
+  getTruncatedFilePaths,
+  reconcileUpdatedVfs,
 } from './stream-parser.mjs';
 import {
   estimateTokens,
   estimateContextBudget,
   isHtmlVfs,
+  isStarterBoilerplateVfs,
   classifyRequestMode,
   buildModeInstructions,
   buildFileContext,
@@ -34,19 +37,31 @@ import {
   collectStaticProjectIssues,
 } from './context-budget.mjs';
 import { PROVIDER_PRESETS, AIProvider } from './providers.mjs';
+import { parseBlindPayloadAudit } from './local-llm-simulator.mjs';
 import { SkillManager, DEFAULT_BASE_SYSTEM_PROMPT } from './skills.mjs';
 import { listCheckpoints, createCheckpoint, getCheckpoint, deleteCheckpoint } from './checkpoints.mjs';
 import { seedDemoProjects } from './demos.mjs';
 import { PreviewManager } from './preview.mjs';
 import { PromptBuilder } from './prompt-builder.mjs';
-import { SectionSwapModalController } from './section-swap-modal.mjs';
-import { formatAttachedComponentsForPrompt } from './section-swap.mjs';
+import { SectionSwapModalController, hydrateCandidateDetail } from './section-swap-modal.mjs';
+import { formatAttachedComponentsForPrompt, buildSectionSwapPrompt } from './section-swap.mjs';
+import {
+  MAX_AUTO_FIX_ATTEMPTS,
+  injectLibraryComponentsIntoVfs,
+  buildInjectedComponentPrompt,
+  evaluateAutoFixCircuit,
+} from './component-injector.mjs';
 import {
   buildWatermelonStarterVfs,
   buildWatermelonPromptBlueprint,
   buildPageAssemblerBlueprint,
 } from './watermelon-ecosystem.mjs';
 import { createZipBlob, buildProjectExportFiles, downloadBlob } from './zip-export.mjs';
+import { executeV2Turn } from '../../core/v2-pipeline.mjs';
+import { buildTurnObservabilityReport, formatCopyDiagnosticsText } from '../../core/observability.mjs';
+import { createStorageAdapter } from '../../storage/adapter.mjs';
+import { createReactSandboxProfile } from '../../stacks/react-sandbox/profile.mjs';
+import { DEFAULT_REACT_SLOT_CATALOG } from '../../stacks/react-sandbox/library-adapter.mjs';
 import {
   applyPopoverOrigin,
   attachInteractiveCardTilt,
@@ -59,6 +74,88 @@ import {
   triggerPeakEndBurst,
 } from './motion.mjs';
 import { hydrateKubaiIcons } from './kubai-icons.mjs';
+import { renderStreamingMarkdown } from '../../src/components/chat/markdown.mjs';
+import {
+  clampChatPaneWidth,
+  renderWorkspaceEmptyState,
+  buildUserMessageHtml,
+  buildAssistantTurnHeaderHtml,
+  attachStickyScrollController,
+  bindWorkspaceChatInteractions,
+  attachHoldToConfirm,
+} from '../../src/components/chat/workspace-chat.mjs';
+import {
+  ChatTurnStore,
+  TURN_STATUSES,
+  CHAT_EVENT_TYPES,
+  ERROR_CODES,
+} from '../../src/components/chat/event-model.mjs';
+import { V1StreamEventAdapter } from '../../src/components/chat/v1-adapter.mjs';
+import {
+  renderTurnHeaderFromModel,
+  renderLiveTurnInlineBody,
+  renderTopbarStatusIslandHtml,
+  renderDockedInspector,
+  INLINE_REASONING_PAGE_SIZE,
+  INSPECTOR_REASONING_PAGE_SIZE,
+} from '../../src/components/chat/inspector.mjs';
+import { createPromiseToastController } from '../../src/components/chat/promise-toast.mjs';
+import {
+  resolveProviderMeta,
+  inspectProviderReadiness,
+  renderComposerConnectBanner,
+} from '../../src/components/chat/error-recovery.mjs';
+import {
+  applyFileEditDecision,
+  applyBatchFileDecision,
+} from '../../src/components/chat/diff-review.mjs';
+import {
+  MessageQueueStore,
+  formatCompactModelLabel,
+  matchSlashCommands,
+  getUnifiedSkillsSummary,
+  renderSlashCommandMenu,
+  renderMessageQueueInteractive,
+  renderModelEffortPopover,
+  renderSkillsPopover,
+  renderContextBreakdownPopover,
+  renderComposerAddMenu,
+  renderAttachmentChips,
+} from '../../src/components/chat/composer.mjs';
+import {
+  deriveSaveStatus,
+  computeWordDiff,
+  findTextMatchesInVfs,
+  applyInlineTextEditToVfs,
+  buildCommandPaletteCatalog,
+  filterCommandPalette,
+  groupPaletteItems,
+} from '../../src/components/chat/workspace-shell.mjs';
+import {
+  renderSaveStatus,
+  renderInlineEditCard,
+  renderCommandPaletteResults,
+  renderBranchBar,
+  renderToolApprovalCard,
+} from '../../src/components/chat/wrappers.mjs';
+import {
+  MEMORY_CATEGORIES,
+  createInitialBranchState,
+  normalizeBranchState,
+  saveActiveBranchSnapshot,
+  forkConversationBranch,
+  switchConversationBranch,
+  deleteConversationBranch,
+  listConversationBranches,
+  normalizeMemoryItems,
+  addMemoryItem,
+  updateMemoryItem,
+  toggleMemoryItem,
+  removeMemoryItem,
+  extractMemoryFromBrief,
+  formatMemoryForSystemPrompt,
+  createToolApprovalSpec,
+} from '../../src/components/chat/advanced-agent.mjs';
 import {
   extractSearchQuery,
   shouldAutoRunWebSearch,
@@ -191,33 +288,96 @@ export class WebForgeStudio {
 
     this.isGenerating = false;
     this.skillsDockOpen = false;
+    this.messageQueue = new MessageQueueStore();
+    this._queueEditingId = '';
+    this._activeComposerPopover = '';
+    this._slashMatches = [];
+    this._slashIndex = 0;
+    this._pendingSendNowItem = null;
     this._activeGenJob = null;
     this._genCheckpointTimer = null;
     this._userStoppedGeneration = false;
     this._lastFailedJob = null;
     this._postGenVerifyTimer = null;
     this._autoFixInFlight = false;
+    this._autoFixAttempts = 0;
+    this._autoFixPausedNoticeShown = false;
     this._appPromptResolver = null;
     this._modelFilter = 'all';
     this._paletteItems = [];
     this._paletteIndex = 0;
+    this._paletteScope = 'all';
+    this._saveStatusTimer = null;
+    this._lastSavedAt = Date.now();
+    this._inlineEditState = null;
 
     this.layoutPrefs = safeStorageJsonGet(STORAGE_KEYS.LAYOUT, {
       chatWidth: 420,
+      chatCollapsed: false,
       devtoolsHeight: 220,
       homeSidebarCollapsed: false,
-    }) || { chatWidth: 420, devtoolsHeight: 220, homeSidebarCollapsed: false };
+    }) || { chatWidth: 420, chatCollapsed: false, devtoolsHeight: 220, homeSidebarCollapsed: false };
+    this._workspaceStarters = [];
+    this._chatScrollCtrl = null;
 
     const savedAgentPrefs = safeStorageJsonGet(STORAGE_KEYS.AGENT_PREFS, null);
+    const prefsVersion = Number(savedAgentPrefs?.prefsVersion || 0);
     this.agentPrefs = {
-      webSearch: savedAgentPrefs?.webSearch !== undefined ? !!savedAgentPrefs.webSearch : true,
-      subAgents: savedAgentPrefs?.subAgents !== undefined ? !!savedAgentPrefs.subAgents : true,
+      prefsVersion: 2,
+      webSearch: prefsVersion >= 2 && savedAgentPrefs?.webSearch !== undefined ? !!savedAgentPrefs.webSearch : false,
+      subAgents: prefsVersion >= 2 && savedAgentPrefs?.subAgents !== undefined ? !!savedAgentPrefs.subAgents : false,
       planMode: savedAgentPrefs?.planMode !== undefined ? !!savedAgentPrefs.planMode : false,
+      searchProvider: typeof savedAgentPrefs?.searchProvider === 'string' ? savedAgentPrefs.searchProvider : 'free',
+      searchApiKey: typeof savedAgentPrefs?.searchApiKey === 'string' ? savedAgentPrefs.searchApiKey : '',
+      pipelineV2: savedAgentPrefs?.pipelineV2 !== undefined ? !!savedAgentPrefs.pipelineV2 : false,
     };
+    if (savedAgentPrefs && prefsVersion < 2) {
+      safeStorageSet(STORAGE_KEYS.AGENT_PREFS, JSON.stringify(this.agentPrefs));
+    }
     this._subAgentAbort = null;
     this._pendingPlans = new Map();
     this._activityTurns = new Map();
     this._openActivityTurnId = null;
+
+    // Phase 3: Normalized Turn Store, Legacy Stream Adapter, Inspector UI State & Promise Toast
+    this.chatTurnStore = new ChatTurnStore();
+    this.v1StreamAdapter = new V1StreamEventAdapter(this.chatTurnStore);
+    this._turnBubbleMap = new Map();
+    this._activeNormalizedTurnId = null;
+    this._chatUiState = {
+      expandedReasoning: new Set(),
+      inspectorReasoningOpen: new Set(),
+      expandedSteps: new Set(),
+      expandedTools: new Set(),
+      expandedDiffs: new Set(),
+      expandedAllFiles: new Set(),
+      collapsedLanes: new Set(),
+      activeCitations: new Map(),
+      reasoningSearch: new Map(),
+      reasoningPage: new Map(),
+    };
+    this._promiseToast = null;
+    this._turnJobMap = new Map();
+    this._pendingConnectResumeTurnId = null;
+
+    // Phase 8: Editable Project Memory (AI-26), Conversation Branches (AI-21), Tool Approval (AI-06/BT-05)
+    this._projectMemory = [];
+    this._memoryEditingId = '';
+    this._memorySelectedCategory = 'locked';
+    this._branchState = null;
+    this._activeHoldDestroy = null;
+  }
+
+  isPipelineV2Enabled() {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      if (params.get('pipeline') === 'v2') return true;
+      if (params.get('pipeline') === 'v1') return false;
+      if (localStorage.getItem('wf_pipeline_v2') === '1') return true;
+    } catch {
+      // ignore non-browser or restricted storage environments
+    }
+    return Boolean(this.agentPrefs?.pipelineV2);
   }
 
   init() {
@@ -294,15 +454,64 @@ export class WebForgeStudio {
     this.uiLibraryManager?.fetchPreviewKitStatus?.().then(() => {
       this.syncUiLibraryIndicators();
     });
-    attachRubberBandScroll(document.getElementById('agentActivityBody'));
+    this._promiseToast = createPromiseToastController(document.getElementById('wfPromiseToastRoot'));
     attachRubberBandScroll(document.querySelector('.home-sidebar-nav'));
 
     window.addEventListener('pagehide', () => this._flushGenCheckpoint());
     window.addEventListener('beforeunload', (e) => this._onBeforeUnloadDuringGen(e));
 
+    this._editorShellState = {
+      saveState: { dirtyCount: 0, isSaving: false, saveError: '', lastSavedAt: this._lastSavedAt || 0 },
+      checkpointsCount: 0,
+      diffChangedCount: 0,
+      devtoolsProblemCount: 0,
+      activeTurn: null,
+      diffBaselineOptions: [{ value: 'latest', label: 'Starter Boilerplate' }],
+      providerPresets: PROVIDER_PRESETS,
+    };
+    window.WebForgeEditorShell?.mount?.(this);
+
     this.showHomeView();
     this.settingsView.init();
     requestAnimationFrame(() => this._ensureHomeOnLaunch());
+  }
+
+  _syncEditorShell() {
+    window.WebForgeEditorShell?.sync?.();
+  }
+
+  _mountWorkspaceEmptyState(container, proj) {
+    if (!container) return;
+    const empty = renderWorkspaceEmptyState(proj, this.VFS);
+    this._workspaceStarters = empty.starters;
+    if (window.WebForgeEditorShell?.mountChatEmptyState) {
+      container.innerHTML = '<div class="wf-workspace-empty" data-wf-empty-state="1"></div>';
+      const host = container.querySelector('[data-wf-empty-state]');
+      const projectName = String(proj?.name || 'Untitled Project').trim() || 'Untitled Project';
+      const summary = 'Describe what you want to build, paste a spec, attach a mockup, or pick a starting direction below.';
+      window.WebForgeEditorShell.mountChatEmptyState(host, {
+        projectName,
+        summary,
+        starters: empty.starters,
+        onPickStarter: (starter) => {
+          const input = document.getElementById('chatInput');
+          if (starter.mode === 'plan' && !this.agentPrefs?.planMode) {
+            this.togglePlanMode?.(true);
+          } else if (starter.mode === 'build' && this.agentPrefs?.planMode) {
+            this.togglePlanMode?.(false);
+          }
+          if (input) {
+            input.value = starter.prompt || starter.label;
+            this.autoGrow(input);
+            input.focus();
+            this._updateContextBudgetMeter();
+            this._syncComposerSendState?.();
+          }
+        },
+      });
+    } else {
+      container.innerHTML = empty.html;
+    }
   }
 
   // ── Theme (Dark / Light Cobalt M3) ──
@@ -331,6 +540,7 @@ export class WebForgeStudio {
       const textHost = btn.querySelector('.theme-label');
       if (textHost) textHost.textContent = next === 'dark' ? 'Light mode' : 'Dark mode';
     });
+    this._syncEditorShell();
   }
 
   toggleTheme() {
@@ -344,7 +554,7 @@ export class WebForgeStudio {
 
   _syncAgentPrefsUI() {
     const anyActive = Boolean(this.agentPrefs.webSearch || this.agentPrefs.subAgents || this.uiLibraryManager.getActiveLibrary());
-    ['btnHomeToolsMenu', 'btnWsToolsMenu'].forEach((id) => {
+    ['btnHomeToolsMenu', 'btnWsAddMenu'].forEach((id) => {
       document.getElementById(id)?.classList.toggle('has-active-tools', anyActive);
     });
     ['toggleHomeWebSearch', 'toggleWsWebSearch', 'toggleSettingsWebSearch'].forEach((id) => {
@@ -364,22 +574,29 @@ export class WebForgeStudio {
     this.agentPrefs.planMode = typeof force === 'boolean' ? force : !this.agentPrefs.planMode;
     this._saveAgentPrefs();
     this._syncPlanModeUI();
-    this.showToast(
-      this.agentPrefs.planMode
-        ? 'Plan Mode ON — AI will draft an editable plan before building'
-        : 'Plan Mode OFF — Direct build mode'
-    );
+    this.showPromiseToast({
+      message: this.agentPrefs.planMode
+        ? 'Plan mode active — WebForge will draft an editable plan before building'
+        : 'Build mode active — edits apply directly to workspace files',
+      tone: 'info',
+    });
   }
 
   _syncPlanModeUI() {
     const enabled = Boolean(this.agentPrefs.planMode);
-    ['btnHomePlanToggle', 'btnWsPlanToggle'].forEach((id) => {
-      const btn = document.getElementById(id);
-      if (btn) {
-        btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-        btn.classList.toggle('active', enabled);
-      }
-    });
+    const homeBtn = document.getElementById('btnHomePlanToggle');
+    if (homeBtn) {
+      homeBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      homeBtn.classList.toggle('active', enabled);
+    }
+    const buildBtn = document.getElementById('btnWsModeBuild');
+    const planBtn = document.getElementById('btnWsModePlan');
+    if (buildBtn && planBtn) {
+      buildBtn.classList.toggle('is-active', !enabled);
+      buildBtn.setAttribute('aria-pressed', !enabled ? 'true' : 'false');
+      planBtn.classList.toggle('is-active', enabled);
+      planBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    }
     const homeSendLbl = document.getElementById('homeSendBtnLabel');
     if (homeSendLbl) {
       homeSendLbl.textContent = enabled ? 'Create plan' : 'Build';
@@ -394,12 +611,7 @@ export class WebForgeStudio {
         ? 'Describe what you want to plan first… (Review & edit before building)'
         : 'What do you want to build?';
     }
-    const wsInput = document.getElementById('chatInput');
-    if (wsInput) {
-      wsInput.placeholder = enabled
-        ? 'Plan Mode ON — describe what to architect before coding…'
-        : 'Describe changes, paste a screenshot, or debug… (Enter to Send)';
-    }
+    window.WebForgeEditorShell?.sync?.();
   }
 
   syncUiLibraryIndicators() {
@@ -418,17 +630,24 @@ export class WebForgeStudio {
   }
 
   _syncPopoverSkillCounts() {
-    const count = String(this.skillManager.getActiveCount());
+    const summary = getUnifiedSkillsSummary(this.skillManager);
     ['homePopoverSkillsCount', 'wsPopoverSkillsCount'].forEach((id) => {
       const el = document.getElementById(id);
-      if (el) el.textContent = count;
+      if (el) el.textContent = String(summary.enabled);
     });
+    const chipCount = document.getElementById('wsSkillsCountLabel');
+    if (chipCount) chipCount.textContent = summary.label;
+    const chipBtn = document.getElementById('btnWsSkillsChip');
+    if (chipBtn) chipBtn.title = summary.title;
   }
 
   toggleComposerToolsMenu(which, force) {
-    const isHome = which === 'home';
-    const pop = document.getElementById(isHome ? 'homeToolsPopover' : 'wsToolsPopover');
-    const btn = document.getElementById(isHome ? 'btnHomeToolsMenu' : 'btnWsToolsMenu');
+    if (which === 'ws') {
+      this._toggleComposerPopover('add', force);
+      return;
+    }
+    const pop = document.getElementById('homeToolsPopover');
+    const btn = document.getElementById('btnHomeToolsMenu');
     if (!pop || !btn) return;
     const shouldOpen = typeof force === 'boolean' ? force : pop.classList.contains('hidden');
     applyPopoverOrigin(pop, btn);
@@ -458,14 +677,14 @@ export class WebForgeStudio {
     this.agentPrefs.webSearch = typeof force === 'boolean' ? force : !this.agentPrefs.webSearch;
     this._saveAgentPrefs();
     this._syncAgentPrefsUI();
-    this.showToast(this.agentPrefs.webSearch ? 'Free Web Search enabled' : 'Web Search paused');
+    this.showToast(this.agentPrefs.webSearch ? 'Smart Web Search enabled' : 'Web Search off');
   }
 
   toggleSubAgentsPref(force) {
     this.agentPrefs.subAgents = typeof force === 'boolean' ? force : !this.agentPrefs.subAgents;
     this._saveAgentPrefs();
     this._syncAgentPrefsUI();
-    this.showToast(this.agentPrefs.subAgents ? 'Parallel Sub-Agents enabled (auto sequential fallback)' : 'Single-agent sequential mode');
+    this.showToast(this.agentPrefs.subAgents ? 'Parallel Sub-Agents enabled (opt-in)' : 'Single-agent mode (recommended)');
   }
 
   // ── Icons & Toast ──
@@ -486,6 +705,13 @@ export class WebForgeStudio {
     el.classList.remove('wf-view-enter');
     void el.offsetWidth;
     el.classList.add('wf-view-enter');
+  }
+
+  showPromiseToast(opts = {}) {
+    if (!this._promiseToast) {
+      this._promiseToast = createPromiseToastController(document.getElementById('wfPromiseToastRoot'));
+    }
+    return this._promiseToast.show(opts);
   }
 
   showToast(msg, isError = false, options = {}) {
@@ -682,6 +908,7 @@ export class WebForgeStudio {
       const el = document.getElementById(id);
       if (el) el.textContent = fullModelText;
     });
+    this._syncComposerConnectCard();
 
     const promptVal = document.getElementById('homePromptInput')?.value || '';
     const uiGuide = this.uiLibraryManager?.buildPromptGuide() || '';
@@ -952,6 +1179,7 @@ export class WebForgeStudio {
     if (nameEl) nameEl.textContent = activeProj ? activeProj.name : 'No Project';
     const titleEl = document.getElementById('workspaceProjectTitle');
     if (titleEl) titleEl.textContent = activeProj ? activeProj.name : 'project';
+    this._syncEditorShell();
   }
 
   toggleProjectDropdown(force) {
@@ -972,6 +1200,22 @@ export class WebForgeStudio {
     proj.updatedAt = Date.now();
     this._saveProjects();
     safeStorageSet(STORAGE_KEYS.LAST_PROJECT, projectId);
+
+    // Apply per-project model override if set; otherwise restore global Build default
+    if (proj.modelOverride?.modelId && typeof this.provider?.applySessionModelOverride === 'function') {
+      this.provider.applySessionModelOverride(proj.modelOverride);
+    } else if (
+      this.provider?.roleModels?.build &&
+      typeof this.provider?.applySessionModelOverride === 'function'
+    ) {
+      const defProviderId = this.provider.defaultBuildProviderId || this.provider.type;
+      if (this.provider.model !== this.provider.roleModels.build || this.provider.type !== defProviderId) {
+        this.provider.applySessionModelOverride({
+          providerId: defProviderId,
+          modelId: this.provider.roleModels.build,
+        });
+      }
+    }
 
     this.turnBaselines = {};
     this.closeActivityDrawer();
@@ -1002,33 +1246,38 @@ export class WebForgeStudio {
     this.conversationHistory = safeStorageJsonGet(`wf_chat_llm_${projectId}`, []) || [];
     const chatMsgs = document.getElementById('chatMessages');
     if (chatMsgs) {
+      window.WebForgeEditorShell?.unmountAllTurnActivities?.();
+      this._ensureWorkspaceChatBindings();
       const savedUI = safeStorageGet(`wf_chat_ui_${projectId}`, '');
       if (savedUI) {
         chatMsgs.innerHTML = savedUI;
         this._normalizeSavedChatUI(chatMsgs);
         this._bindChatMessageActions(chatMsgs);
-        chatMsgs.scrollTo({ top: chatMsgs.scrollHeight });
+        this._workspaceStarters = [];
       } else {
-        chatMsgs.innerHTML = `
-          <div class="msg ai">
-            <div class="avatar"><i data-lucide="bot"></i></div>
-            <div class="bubble">
-              <div class="msg-head"><span class="name">WebForge</span></div>
-              <div class="message-content ai-content">
-                Workspace <strong>${escapeHtml(proj.name)}</strong> is ready. Describe a feature, attach a screenshot mockup, or click an element in preview to edit.
-              </div>
-            </div>
-          </div>`;
+        this._mountWorkspaceEmptyState(chatMsgs, proj);
       }
       this._safeCreateIcons(chatMsgs);
+      this._chatScrollCtrl?.scrollToBottom({ force: true, smooth: false });
     }
 
     this.switchWorkspaceView('preview');
     this._updateRevertButtonState();
     this._updateContextBudgetMeter();
+    this._syncComposerModelEffort();
+    this._syncComposerSendState();
+    this._renderSkillsIndicator();
+    this._renderMessageQueue();
+    this._closeSlashMenu();
+    this._toggleComposerPopover('', false);
     this._updateDiffBadges();
     this._updateDevtoolsBadges();
     this._renderDevtoolsContent();
+    this._lastSavedAt = proj.updatedAt || Date.now();
+    this._updateSaveStatus();
+    this._loadProjectMemory(projectId);
+    this._loadBranchState(projectId);
+    this._renderBranchBar();
     this.showWorkspaceView();
 
     const pendingJob = this._loadGenJob();
@@ -1108,7 +1357,7 @@ export class WebForgeStudio {
 
     this.projectsList = this.projectsList.filter((p) => p.id !== projectId);
     this._saveProjects();
-    ['wf_vfs_', 'wf_chat_llm_', 'wf_chat_ui_', 'wf_vfs_history_', 'wf_project_summary_', 'wf_checkpoints_'].forEach((prefix) => {
+    ['wf_vfs_', 'wf_chat_llm_', 'wf_chat_ui_', 'wf_vfs_history_', 'wf_project_summary_', 'wf_checkpoints_', 'wf_project_memory_', 'wf_branches_'].forEach((prefix) => {
       try { localStorage.removeItem(prefix + projectId); } catch {}
     });
     removeProjectThumbnail(projectId);
@@ -1186,11 +1435,56 @@ export class WebForgeStudio {
 
   _saveVFS() {
     if (this.activeProjectId) {
-      safeStorageSet(`wf_vfs_${this.activeProjectId}`, JSON.stringify(this.VFS), this.activeProjectId);
+      this._updateSaveStatus({ isSaving: true });
+      const ok = safeStorageSet(`wf_vfs_${this.activeProjectId}`, JSON.stringify(this.VFS), this.activeProjectId);
+      this._lastSavedAt = Date.now();
+      clearTimeout(this._saveStatusTimer);
+      this._saveStatusTimer = setTimeout(() => {
+        this._updateSaveStatus({ saveError: ok === false ? 'Local storage quota reached' : '' });
+      }, 220);
     }
     this._updateDiffBadges();
     this._updateContextBudgetMeter();
     this._updateDevtoolsBadges();
+  }
+
+  _updateSaveStatus({ isSaving = false, saveError = '' } = {}) {
+    const dirtyCount = this._getDirtyFilePaths().length;
+    if (this._editorShellState) {
+      this._editorShellState.saveState = {
+        dirtyCount,
+        isSaving,
+        saveError,
+        lastSavedAt: this._lastSavedAt,
+      };
+      this._syncEditorShell();
+      return;
+    }
+    const slot = document.getElementById('wsSaveStatus');
+    if (!slot) return;
+    const status = deriveSaveStatus({
+      dirtyCount,
+      isSaving,
+      saveError,
+      lastSavedAt: this._lastSavedAt,
+    });
+    slot.innerHTML = renderSaveStatus(status);
+  }
+
+  saveManualCheckpointNow(customLabel = '') {
+    if (!this.activeProjectId) return null;
+    const label =
+      String(customLabel || '').trim() ||
+      `Manual checkpoint (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
+    const cp = createCheckpoint({
+      projectId: this.activeProjectId,
+      label,
+      files: this.VFS,
+      type: 'manual',
+    });
+    this._renderCheckpointsBadge();
+    this._updateSaveStatus();
+    return cp;
   }
 
   _ensureValidActiveFile(preferredPath) {
@@ -1230,6 +1524,7 @@ export class WebForgeStudio {
     if (!bar) return;
 
     const dirtyPaths = this._getDirtyFilePaths();
+    this._updateSaveStatus();
     if (!dirtyPaths.length) {
       bar.classList.add('hidden');
       return;
@@ -1291,15 +1586,25 @@ export class WebForgeStudio {
   }
 
   _renderPinnedStrip() {
+    window.WebForgeEditorShell?.sync?.();
     const strip = document.getElementById('pinnedFilesStrip');
     if (!strip) return;
     const pinned = (this._getActiveProject()?.pinnedFiles || []).filter((p) => this.VFS[p] !== undefined);
     if (!pinned.length) {
+      window.WebForgeEditorShell?.unmountPinnedFiles?.();
       strip.classList.add('hidden');
       strip.innerHTML = '';
       return;
     }
     strip.classList.remove('hidden');
+    if (window.WebForgeEditorShell?.mountPinnedFiles) {
+      window.WebForgeEditorShell.mountPinnedFiles(strip, {
+        files: pinned,
+        onOpenFile: (path) => this.openFile(path, true),
+        onUnpinFile: (path) => this.togglePinFile(path),
+      });
+      return;
+    }
     strip.innerHTML = `<span class="pinned-label"><i data-lucide="pin"></i> Pinned</span>` + pinned.map((p) => `
       <span class="pinned-item">
         <button type="button" class="pinned-open" data-pin-open="${escapeHtml(p)}">${escapeHtml(p.split('/').pop())}</button>
@@ -1621,8 +1926,21 @@ export class WebForgeStudio {
     turn.revertLabel = revertLabel || 'Revert to Before Turn';
     this._activityTurns.set(turnId, turn);
 
-    this._addMessageBubble('ai', this._renderLovableCardHtml(turn));
+    const bubbleId = this._addMessageBubble('ai', this._renderLovableCardHtml(turn));
+    if (bubbleId) this._turnBubbleMap.set(turnId, bubbleId);
     this._saveChatHistory();
+  }
+
+  _syncVfsSurfaceAfterMutation() {
+    this._ensureValidActiveFile(this.activeFilePath);
+    this._saveVFS();
+    this._renderFileTree();
+    this._syncEditorContent?.();
+    this._updateUnsavedBar();
+    this._updateDiffBadges();
+    this.preview.update(this.VFS);
+    this._scheduleThumbnailCapture(true);
+    if (this.stageView === 'diff') this._renderDiffView();
   }
 
   async revertToBeforeCheckpoint(checkpointId) {
@@ -1630,27 +1948,29 @@ export class WebForgeStudio {
     const cp = getCheckpoint(this.activeProjectId, checkpointId);
     const targetFiles = cp?.beforeFiles || null;
     if (!cp || !targetFiles) {
-      return this.showToast('Previous version snapshot unavailable for this checkpoint', true);
+      return this.showPromiseToast({
+        message: 'Previous version snapshot unavailable for this checkpoint',
+        tone: 'error',
+      });
     }
 
-    const ok = await this.openAppPromptModal({
-      title: 'Revert to Previous Version',
-      message: `Roll back all workspace files to the exact version right before "${cp.label}"? Your current state will be saved to History first.`,
-      confirmText: 'Revert Back',
-    });
-    if (!ok) return;
-
+    const prevVfs = JSON.parse(JSON.stringify(this.VFS || {}));
     this.saveVFSHistory();
     this.draftFiles = {};
     this.VFS = JSON.parse(JSON.stringify(targetFiles));
-    this._ensureValidActiveFile(this.activeFilePath);
-    this._saveVFS();
-    this._renderFileTree();
-    this._updateUnsavedBar();
-    this.preview.update(this.VFS);
-    this._scheduleThumbnailCapture(true);
-    if (this.stageView === 'diff') this._renderDiffView();
-    this.showToast(`Reverted to version before "${cp.label}"`);
+    this._syncVfsSurfaceAfterMutation();
+
+    this.showPromiseToast({
+      message: `Restored workspace to before "${cp.label}"`,
+      tone: 'success',
+      actionLabel: 'Undo',
+      onAction: () => {
+        this.draftFiles = {};
+        this.VFS = JSON.parse(JSON.stringify(prevVfs));
+        this._syncVfsSurfaceAfterMutation();
+        this.showPromiseToast({ message: `Undid restore of "${cp.label}"`, tone: 'info' });
+      },
+    });
   }
 
   applyActiveUiLibraryToProject(libraryId) {
@@ -1857,21 +2177,46 @@ export class WebForgeStudio {
   }
 
   async resetProjectVFS() {
-    const ok = await this.openAppPromptModal({
-      title: 'Reset Project',
-      message: 'Reset workspace files to starter React boilerplate? You can restore anytime from History or Checkpoints.',
-      confirmText: 'Reset',
-      danger: true,
+    const fileCount = Object.keys(this.VFS || {}).length;
+    const ok = await this.requestToolApproval({
+      title: 'Reset Workspace Files',
+      toolName: 'VFS Reset',
+      riskLevel: 'destructive',
+      summary: 'Replace all workspace files with the starter React boilerplate.',
+      input: {
+        scope: `${fileCount} workspace file${fileCount === 1 ? '' : 's'}`,
+        backup: 'Auto-checkpoint saved before reset',
+      },
+      impactItems: [
+        `Replaces ${fileCount} workspace file${fileCount === 1 ? '' : 's'} with default starter files`,
+        'Saves an automatic restore checkpoint first so you can undo anytime',
+      ],
+      confirmLabel: 'Hold to reset',
+      cancelLabel: 'Cancel',
     });
     if (!ok) return;
 
+    const prevVfs = JSON.parse(JSON.stringify(this.VFS || {}));
+    this.saveManualCheckpointNow('Before workspace reset');
     this.saveVFSHistory();
     this.VFS = { ...DEFAULT_VFS };
     this._saveVFS();
     this._ensureValidActiveFile('src/App.jsx');
     this._renderFileTree();
     this.preview.update(this.VFS);
-    this.showToast('Workspace reset to default boilerplate');
+    this.showPromiseToast({
+      message: 'Workspace reset to starter boilerplate',
+      tone: 'info',
+      actionLabel: 'Undo',
+      onAction: () => {
+        this.VFS = prevVfs;
+        this._saveVFS();
+        this._ensureValidActiveFile('src/App.jsx');
+        this._renderFileTree();
+        this.preview.update(this.VFS);
+        this.showPromiseToast({ message: 'Restored workspace files', tone: 'success' });
+      },
+    });
   }
 
   // ── History & Checkpoints ──
@@ -1917,9 +2262,14 @@ export class WebForgeStudio {
   }
 
   _renderCheckpointsBadge() {
+    const list = this.activeProjectId ? listCheckpoints(this.activeProjectId) : [];
+    if (this._editorShellState) {
+      this._editorShellState.checkpointsCount = list.length;
+      this._syncEditorShell();
+      return;
+    }
     const btn = document.getElementById('btnCheckpointsModal');
     if (!btn) return;
-    const list = this.activeProjectId ? listCheckpoints(this.activeProjectId) : [];
     const countEl = btn.querySelector('.cp-count');
     if (countEl) {
       countEl.textContent = list.length ? `(${list.length})` : '';
@@ -2001,28 +2351,134 @@ export class WebForgeStudio {
     this.showToast(`Saved checkpoint "${label}"`);
   }
 
-  async restoreCheckpoint(checkpointId) {
+  async restoreCheckpoint(checkpointId, { preferBeforeIfCurrent = false } = {}) {
     const cp = getCheckpoint(this.activeProjectId, checkpointId);
     if (!cp) return;
-    const ok = await this.openAppPromptModal({
-      title: 'Restore Checkpoint',
-      message: `Restore all workspace files to "${cp.label}" (${cp.fileCount} files)? Your current state will be saved to History first.`,
-      confirmText: 'Restore Snapshot',
-    });
-    if (!ok) return;
+
+    const alreadyMatchesCheckpoint =
+      preferBeforeIfCurrent &&
+      cp.beforeFiles &&
+      computeFileSetDiff(cp.files || {}, this.VFS || {}).length === 0;
+
+    const targetSnapshot = alreadyMatchesCheckpoint ? cp.beforeFiles : cp.files || {};
+    const prevVfs = JSON.parse(JSON.stringify(this.VFS || {}));
 
     this.saveVFSHistory();
     this.draftFiles = {};
-    this.VFS = JSON.parse(JSON.stringify(cp.files || {}));
-    this._ensureValidActiveFile(this.activeFilePath);
-    this._saveVFS();
-    this._renderFileTree();
-    this._updateUnsavedBar();
-    this.preview.update(this.VFS);
-    this._scheduleThumbnailCapture(true);
+    this.VFS = JSON.parse(JSON.stringify(targetSnapshot));
+    this._syncVfsSurfaceAfterMutation();
     document.getElementById('checkpointsModal')?.close();
-    if (this.stageView === 'diff') this._renderDiffView();
-    this.showToast(`Restored "${cp.label}"`);
+
+    const msg = alreadyMatchesCheckpoint
+      ? `Restored workspace to before "${cp.label}"`
+      : `Restored checkpoint "${cp.label}"`;
+
+    this.showPromiseToast({
+      message: msg,
+      tone: 'success',
+      actionLabel: 'Undo',
+      onAction: () => {
+        this.draftFiles = {};
+        this.VFS = JSON.parse(JSON.stringify(prevVfs));
+        this._syncVfsSurfaceAfterMutation();
+        this.showPromiseToast({ message: `Undid restore of "${cp.label}"`, tone: 'info' });
+      },
+    });
+  }
+
+  handleInlineFileDecision(turnId, filePath, action) {
+    if (!turnId || !filePath) return;
+    const turn = this.chatTurnStore.getTurn(turnId);
+    const latest = turn ? this.chatTurnStore.getLatestAttempt(turn) : null;
+    const edit = latest?.events.find(
+      (ev) => ev.type === CHAT_EVENT_TYPES.FILE_EDIT && ev.path === filePath
+    );
+    if (!edit) return;
+
+    const prevVfs = JSON.parse(JSON.stringify(this.VFS || {}));
+    const res = applyFileEditDecision(this.VFS, edit, action);
+
+    if (res.vfsChanged) {
+      this.saveVFSHistory();
+      if (this.draftFiles && Object.prototype.hasOwnProperty.call(this.draftFiles, filePath)) {
+        delete this.draftFiles[filePath];
+      }
+      this.VFS = res.nextVfs;
+      this._syncVfsSurfaceAfterMutation();
+    }
+
+    this.chatTurnStore.setFileEditStatus(turnId, filePath, res.nextStatus);
+    this._rerenderInlineTurn(turnId);
+    if (this.stageView === 'inspector') this._renderActivityDrawer();
+
+    if (action === 'undo') {
+      this.showPromiseToast({
+        message: res.toastMessage || `Restored ${filePath}`,
+        tone: 'info',
+      });
+      return;
+    }
+
+    this.showPromiseToast({
+      message: res.toastMessage || `${action === 'accept' ? 'Accepted' : 'Reverted'} ${filePath}`,
+      tone: 'success',
+      actionLabel: 'Undo',
+      onAction: () => {
+        if (res.vfsChanged) {
+          this.VFS = JSON.parse(JSON.stringify(prevVfs));
+          this._syncVfsSurfaceAfterMutation();
+        }
+        this.chatTurnStore.setFileEditStatus(turnId, filePath, res.prevStatus);
+        this._rerenderInlineTurn(turnId);
+        if (this.stageView === 'inspector') this._renderActivityDrawer();
+        this.showPromiseToast({ message: `Undid change to ${filePath}`, tone: 'info' });
+      },
+    });
+  }
+
+  handleBatchFileDecision(turnId, action = 'accept_all') {
+    if (!turnId) return;
+    const turn = this.chatTurnStore.getTurn(turnId);
+    const latest = turn ? this.chatTurnStore.getLatestAttempt(turn) : null;
+    const fileEdits = (latest?.events || []).filter(
+      (ev) => ev.type === CHAT_EVENT_TYPES.FILE_EDIT
+    );
+    if (!fileEdits.length) return;
+
+    const prevVfs = JSON.parse(JSON.stringify(this.VFS || {}));
+    const res = applyBatchFileDecision(this.VFS, fileEdits, action);
+    if (!res.count) return;
+
+    if (res.vfsChanged) {
+      this.saveVFSHistory();
+      this.draftFiles = {};
+      this.VFS = res.nextVfs;
+      this._syncVfsSurfaceAfterMutation();
+    }
+
+    for (const u of res.updates) {
+      this.chatTurnStore.setFileEditStatus(turnId, u.path, u.nextStatus);
+    }
+    this._rerenderInlineTurn(turnId);
+    if (this.stageView === 'inspector') this._renderActivityDrawer();
+
+    this.showPromiseToast({
+      message: res.toastMessage,
+      tone: 'success',
+      actionLabel: 'Undo',
+      onAction: () => {
+        if (res.vfsChanged) {
+          this.VFS = JSON.parse(JSON.stringify(prevVfs));
+          this._syncVfsSurfaceAfterMutation();
+        }
+        for (const u of res.updates) {
+          this.chatTurnStore.setFileEditStatus(turnId, u.path, u.prevStatus);
+        }
+        this._rerenderInlineTurn(turnId);
+        if (this.stageView === 'inspector') this._renderActivityDrawer();
+        this.showPromiseToast({ message: 'Undid batch file review', tone: 'info' });
+      },
+    });
   }
 
   // ── Interactive Diff Viewer ──
@@ -2030,12 +2486,17 @@ export class WebForgeStudio {
   _getBaselineVfs(baselineId = this.diffBaselineId) {
     if (!this.activeProjectId) return { label: 'Empty', files: {} };
     if (baselineId && this.turnBaselines[baselineId]) {
-      return { label: 'Before Last Turn', files: this.turnBaselines[baselineId] };
+      return { label: 'Before Turn', files: this.turnBaselines[baselineId] };
     }
     if (baselineId === 'session' && this.sessionBaseline && Object.keys(this.sessionBaseline).length) {
       return { label: 'Session Start', files: this.sessionBaseline };
     }
     const cps = listCheckpoints(this.activeProjectId);
+    if (baselineId && baselineId.startsWith('before:')) {
+      const cpId = baselineId.slice('before:'.length);
+      const found = cps.find((c) => c.id === cpId);
+      if (found?.beforeFiles) return { label: `Before: ${found.label}`, files: found.beforeFiles };
+    }
     if (baselineId && baselineId !== 'latest' && baselineId !== 'session') {
       const found = cps.find((c) => c.id === baselineId);
       if (found) return { label: found.label, files: found.files || {} };
@@ -2056,6 +2517,11 @@ export class WebForgeStudio {
   _updateDiffBadges() {
     const { files: baseFiles } = this._getBaselineVfs();
     const diffs = computeFileSetDiff(baseFiles, this.VFS);
+    if (this._editorShellState) {
+      this._editorShellState.diffChangedCount = diffs.length;
+      this._syncEditorShell();
+      return;
+    }
     const badge = document.getElementById('diffChangedBadge');
     if (badge) {
       badge.textContent = diffs.length ? String(diffs.length) : '';
@@ -2064,7 +2530,14 @@ export class WebForgeStudio {
   }
 
   openFileInDiff(path, baselineId = 'latest') {
-    this.diffBaselineId = baselineId;
+    let resolvedBaseline = baselineId || 'latest';
+    if (resolvedBaseline && resolvedBaseline !== 'latest' && resolvedBaseline !== 'session' && !resolvedBaseline.startsWith('before:')) {
+      const cp = getCheckpoint(this.activeProjectId, resolvedBaseline);
+      if (cp?.beforeFiles && computeFileSetDiff(cp.files || {}, this.VFS || {}).length === 0) {
+        resolvedBaseline = `before:${cp.id}`;
+      }
+    }
+    this.diffBaselineId = resolvedBaseline;
     this.diffSelectedFile = path;
     this.switchWorkspaceView('diff');
   }
@@ -2076,14 +2549,19 @@ export class WebForgeStudio {
     const bodyEl = document.getElementById('diffViewerBody');
     if (!listEl || !bodyEl) return;
 
-    // Populate baseline dropdown
-    if (select && this.activeProjectId) {
+    // Populate baseline selector options (native fallback or Kokonut LookSelectPopover)
+    if (this.activeProjectId) {
       const options = [];
       if (this.sessionBaseline && Object.keys(this.sessionBaseline).length) {
         options.push({ value: 'session', label: 'Session Start' });
       }
       const cps = listCheckpoints(this.activeProjectId);
-      cps.forEach((c) => options.push({ value: c.id, label: `Checkpoint: ${c.label}` }));
+      cps.forEach((c) => {
+        if (c.beforeFiles) {
+          options.push({ value: `before:${c.id}`, label: `Before: ${c.label}` });
+        }
+        options.push({ value: c.id, label: `Checkpoint: ${c.label}` });
+      });
       const hist = safeStorageJsonGet(`wf_vfs_history_${this.activeProjectId}`, []) || [];
       if (hist.length) {
         options.push({ value: 'latest', label: 'Previous History Snapshot' });
@@ -2091,9 +2569,16 @@ export class WebForgeStudio {
       if (!options.length) {
         options.push({ value: 'latest', label: 'Starter Boilerplate' });
       }
-      select.innerHTML = options.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join('');
-      if (options.some((o) => o.value === this.diffBaselineId)) select.value = this.diffBaselineId;
-      else this.diffBaselineId = options[0].value;
+      if (!options.some((o) => o.value === this.diffBaselineId)) {
+        this.diffBaselineId = options[0].value;
+      }
+      if (this._editorShellState) {
+        this._editorShellState.diffBaselineOptions = options;
+        this._syncEditorShell();
+      } else if (select && select.tagName === 'SELECT') {
+        select.innerHTML = options.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join('');
+        select.value = this.diffBaselineId;
+      }
     }
 
     const { files: baseFiles } = this._getBaselineVfs(this.diffBaselineId);
@@ -2262,6 +2747,7 @@ export class WebForgeStudio {
     resizer?.classList.toggle('hidden', !this.devtoolsOpen);
     document.getElementById('btnToggleDevtools')?.classList.toggle('active', this.devtoolsOpen);
     if (this.devtoolsOpen) this._renderDevtoolsContent();
+    this._syncEditorShell();
   }
 
   setDevtoolsTab(tab) {
@@ -2280,14 +2766,19 @@ export class WebForgeStudio {
     const staticIssues = this.activeProjectId ? collectStaticProjectIssues(this.VFS) : [];
     const problemCount = previewErrors.length + staticIssues.length;
 
-    const btn = document.getElementById('btnToggleDevtools');
-    if (btn) {
-      const badge = btn.querySelector('.devtools-err-badge');
-      if (badge) {
-        badge.textContent = problemCount ? String(problemCount) : '';
-        badge.classList.toggle('hidden', !problemCount);
+    if (this._editorShellState) {
+      this._editorShellState.devtoolsProblemCount = problemCount;
+      this._syncEditorShell();
+    } else {
+      const btn = document.getElementById('btnToggleDevtools');
+      if (btn) {
+        const badge = btn.querySelector('.devtools-err-badge');
+        if (badge) {
+          badge.textContent = problemCount ? String(problemCount) : '';
+          badge.classList.toggle('hidden', !problemCount);
+        }
+        btn.classList.toggle('has-errors', problemCount > 0);
       }
-      btn.classList.toggle('has-errors', problemCount > 0);
     }
 
     const probTabBadge = document.getElementById('tabProblemsBadge');
@@ -2483,7 +2974,7 @@ export class WebForgeStudio {
     };
 
     bindTarget('home', 'homeAttachInput', '.home-prompt-box');
-    bindTarget('ws', 'wsAttachInput', '.composer-box');
+    // Workspace composer (#wsComposerDock) handles #wsAttachInput, drag-drop, and paste natively in React.
   }
 
   async _ingestFiles(fileList, target) {
@@ -2500,13 +2991,28 @@ export class WebForgeStudio {
         this.showToast(`${file.name} exceeds 4MB limit`, true);
         continue;
       }
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read image'));
-        reader.readAsDataURL(file);
-      });
-      arr.push({ id: generateId(), name: file.name || 'screenshot.png', dataUrl });
+      const entry = {
+        id: generateId(),
+        name: file.name || 'screenshot.png',
+        dataUrl: '',
+        status: 'reading',
+      };
+      arr.push(entry);
+      this._renderAttachments(target);
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read image'));
+          reader.readAsDataURL(file);
+        });
+        entry.dataUrl = dataUrl;
+        entry.status = 'ready';
+      } catch (err) {
+        const idx = arr.findIndex((x) => x.id === entry.id);
+        if (idx >= 0) arr.splice(idx, 1);
+        this.showToast(err?.message || `Could not read ${entry.name}`, true);
+      }
     }
     this._renderAttachments(target);
     this._updateContextBudgetMeter();
@@ -2680,6 +3186,9 @@ export class WebForgeStudio {
   }
 
   _renderAttachments(target) {
+    if (target !== 'home') {
+      window.WebForgeEditorShell?.sync?.();
+    }
     const row = document.getElementById(target === 'home' ? 'homeAttachmentsRow' : 'wsAttachmentsRow');
     const imgArr = target === 'home' ? this.homeAttachments : this.wsAttachments;
     const compArr = target === 'home' ? this.homeComponentAttachments : this.wsComponentAttachments;
@@ -2687,29 +3196,11 @@ export class WebForgeStudio {
     if (!imgArr.length && !compArr.length) {
       row.classList.add('hidden');
       row.innerHTML = '';
+      if (target !== 'home') this._syncComposerSendState();
       return;
     }
     row.classList.remove('hidden');
-    const imgChips = imgArr.map((img) => `
-      <div class="attachment-chip" data-att-kind="image" data-att-id="${escapeHtml(img.id)}">
-        <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}">
-        <span class="truncate">${escapeHtml(img.name)}</span>
-        <button type="button" class="attachment-remove" aria-label="Remove ${escapeHtml(img.name)}"><i data-lucide="x"></i></button>
-      </div>
-    `).join('');
-
-    const compChips = compArr.map((comp) => `
-      <div class="attachment-chip attachment-chip-ui" data-att-kind="component" data-att-id="${escapeHtml(comp.id)}" title="${escapeHtml(comp.name)} · ${escapeHtml(comp.libraryName)}">
-        <span class="att-ui-dot" style="background:${escapeHtml(comp.librarySwatch || '#F59E0B')}" aria-hidden="true"></span>
-        <span class="att-ui-copy">
-          <strong class="att-ui-name truncate">${escapeHtml(comp.name)}</strong>
-          <small class="att-ui-lib truncate">${escapeHtml(comp.libraryName)}</small>
-        </span>
-        <button type="button" class="attachment-remove" aria-label="Remove ${escapeHtml(comp.name)}"><i data-lucide="x"></i></button>
-      </div>
-    `).join('');
-
-    row.innerHTML = imgChips + compChips;
+    row.innerHTML = renderAttachmentChips(imgArr, compArr);
 
     row.querySelectorAll('.attachment-chip').forEach((chip) => {
       chip.querySelector('.attachment-remove')?.addEventListener('click', () => {
@@ -2725,13 +3216,13 @@ export class WebForgeStudio {
       });
     });
     this._safeCreateIcons(row);
+    if (target !== 'home') this._syncComposerSendState();
   }
 
-  // ── Context Budget Meter ──
+  // ── Context Budget Meter (AI-16) ──
 
   _updateContextBudgetMeter() {
-    const meter = document.getElementById('contextBudgetMeter');
-    if (!meter || !this.activeProjectId) return;
+    if (!this.activeProjectId) return;
 
     const proj = this._getActiveProject();
     const msg = document.getElementById('chatInput')?.value || '';
@@ -2745,7 +3236,7 @@ export class WebForgeStudio {
     });
 
     const uiGuide = this.uiLibraryManager?.buildPromptGuide() || '';
-    const baseSys = this.skillManager.getSystemPrompt(proj?.customInstructions || '');
+    const baseSys = this.skillManager.getSystemPrompt(this._getEffectiveCustomInstructions(proj));
     const budget = estimateContextBudget({
       systemPrompt: uiGuide ? `${baseSys}\n\n${uiGuide}` : baseSys,
       history: this.conversationHistory.slice(-10),
@@ -2755,31 +3246,65 @@ export class WebForgeStudio {
       contextWindow: this.provider.contextWindow,
     });
 
+    this._editorComposerState = {
+      ...(this._editorComposerState || {}),
+      contextBudget: budget,
+    };
+    window.WebForgeEditorShell?.sync?.();
+
+    const meter = document.getElementById('contextBudgetMeter');
+    if (!meter) return;
+
     const ring = computeTokenRingMetrics(budget.total, budget.limit);
     const ringCircle = document.getElementById('wsTokenRingCircle');
+    const pctLabel = document.getElementById('wsContextPctLabel');
     const popover = document.getElementById('contextBudgetPopover');
 
     meter.dataset.level = ring.level;
     meter.setAttribute('aria-label', `Context window usage: ${ring.percent}% (${ring.detailLabel})`);
+    meter.title = `Context window: ${ring.percent}% (${ring.detailLabel}) — click for breakdown & Compact`;
+    if (pctLabel) pctLabel.textContent = `${ring.percent}%`;
     if (ringCircle) {
       ringCircle.setAttribute('stroke-dasharray', String(ring.circumference));
       ringCircle.setAttribute('stroke-dashoffset', String(ring.strokeDashoffset));
     }
     if (popover) {
-      popover.innerHTML = `
-        <div class="ctx-pop-head">
-          <span>Context Window</span>
-          <strong class="tabular-nums">${ring.percent}%</strong>
-        </div>
-        <div class="ctx-pop-total tabular-nums">${ring.detailLabel}</div>
-        <div class="ctx-pop-divider"></div>
-        <div class="ctx-pop-row"><span>System &amp; Skills</span><span class="tabular-nums">${budget.breakdown.system.toLocaleString()}</span></div>
-        <div class="ctx-pop-row"><span>Codebase (${(proj?.pinnedFiles || []).length} pinned)</span><span class="tabular-nums">${budget.breakdown.files.toLocaleString()}</span></div>
-        <div class="ctx-pop-row"><span>Chat History</span><span class="tabular-nums">${budget.breakdown.history.toLocaleString()}</span></div>
-        <div class="ctx-pop-row"><span>Current Prompt</span><span class="tabular-nums">${budget.breakdown.prompt.toLocaleString()}</span></div>
-        ${budget.breakdown.images ? `<div class="ctx-pop-row"><span>Images (${this.wsAttachments.length})</span><span class="tabular-nums">${budget.breakdown.images.toLocaleString()}</span></div>` : ''}
-      `;
+      popover.innerHTML = renderContextBreakdownPopover({
+        budget,
+        ring,
+        pinnedCount: (proj?.pinnedFiles || []).length,
+        attachmentCount: this.wsAttachments.length,
+        historyCount: this.conversationHistory.length,
+      });
+      popover.querySelector('[data-composer-action="compact-history"]')?.addEventListener('click', () => {
+        this.compactChatHistory();
+      });
     }
+  }
+
+  compactChatHistory() {
+    if (!Array.isArray(this.conversationHistory) || this.conversationHistory.length <= 4) {
+      this.showPromiseToast({ message: 'Chat history is already compact', tone: 'info' });
+      return false;
+    }
+    const previousHistory = this.conversationHistory.map((m) => ({ ...m }));
+    const trimmedCount = previousHistory.length - 4;
+    this.conversationHistory = this.conversationHistory.slice(-4);
+    this._saveChatHistory();
+    this._updateContextBudgetMeter();
+    this._toggleComposerPopover('', false);
+    this.showPromiseToast({
+      message: `Compacted ${trimmedCount} older message${trimmedCount === 1 ? '' : 's'} from context`,
+      tone: 'success',
+      actionLabel: 'Undo',
+      onAction: () => {
+        this.conversationHistory = previousHistory;
+        this._saveChatHistory();
+        this._updateContextBudgetMeter();
+        this.showPromiseToast({ message: 'Restored full chat history', tone: 'info' });
+      },
+    });
+    return true;
   }
 
   // ── Generation, Agentic Reasoning Trace & File Rollback ──
@@ -2881,7 +3406,11 @@ export class WebForgeStudio {
     const compHtml = componentAttachments.length
       ? `<div class="msg-component-chips">${componentAttachments.map((c) => `<span class="msg-comp-chip"><span class="att-ui-dot" style="background:${escapeHtml(c.librarySwatch || '#F59E0B')}"></span><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml(c.libraryName)}</span></span>`).join('')}</div>`
       : '';
-    this._addMessageBubble('user', `${attHtml}${compHtml}<div>${escapeHtml(finalMsg)}</div>`, { rawText: finalMsg });
+    this._addMessageBubble('user', `${attHtml}${compHtml}<div>${escapeHtml(finalMsg)}</div>`, {
+      rawText: finalMsg,
+      attachmentsHtml: attHtml,
+      componentsHtml: compHtml,
+    });
     if (input) {
       input.value = '';
       input.style.height = 'auto';
@@ -2906,7 +3435,10 @@ export class WebForgeStudio {
     };
     this._pendingPlans.set(planId, planRecord);
 
-    const aiBubbleId = this._addMessageBubble('ai', `<div class="plan-card" data-plan-id="${planId}"></div>`);
+    const aiBubbleId = this._addMessageBubble('ai', `<div class="plan-card" data-plan-id="${planId}"></div>`, {
+      mode: 'PLAN',
+      model: this.provider?.model || 'unconfigured',
+    });
     const bubbleEl = aiBubbleId ? document.getElementById(aiBubbleId) : null;
     this._renderPlanCard(bubbleEl, planRecord);
 
@@ -2929,7 +3461,7 @@ export class WebForgeStudio {
       this._updateGeneratingUI(true);
 
       const uiLibraryGuide = activeUiLib ? this.uiLibraryManager.buildPromptGuide(activeUiLib.id) : '';
-      const baseSystemPrompt = this.skillManager.getSystemPrompt(activeProj?.customInstructions || '');
+      const baseSystemPrompt = this.skillManager.getSystemPrompt(this._getEffectiveCustomInstructions(activeProj));
       const fullBase = uiLibraryGuide ? `${baseSystemPrompt}\n\n${uiLibraryGuide}` : baseSystemPrompt;
       const planSystemPrompt = buildPlanModeSystemDirective(fullBase);
       const userPayload = buildChatMessageContent(
@@ -3090,18 +3622,41 @@ export class WebForgeStudio {
 
   async sendChatMessage(options = {}) {
     const resumeJob = options.resumeJob || null;
+    const retryTurnId = typeof options.retryTurnId === 'string' ? options.retryTurnId : '';
+    const isInPlaceRetry = Boolean(retryTurnId && this.chatTurnStore.getTurn(retryTurnId));
     const approvedPlan = options.approvedPlan || null;
+    const isAutoFix = Boolean(options.isAutoFix);
+    const autoFixAttempt = Number(options.autoFixAttempt || 0);
+    const swapCandidate = options.swapCandidate || null;
+    const swapOptions = options.swapOptions || null;
+    const customUserMessage = typeof options.customUserMessage === 'string' ? options.customUserMessage.trim() : '';
+
     const input = document.getElementById('chatInput');
     const msg = resumeJob
       ? String(resumeJob.userMessage || '').trim()
       : approvedPlan
         ? String(approvedPlan.executionPrompt || '').trim()
-        : (input?.value || '').trim();
-    if ((!msg && !this.wsAttachments.length && !this.wsComponentAttachments.length) || this.isGenerating) return;
+        : customUserMessage || (input?.value || '').trim();
 
-    const finalMsg = msg || (this.wsComponentAttachments.length
-      ? `Apply the attached ${this.wsComponentAttachments.map((c) => `"${c.name}"`).join(', ')} UI component${this.wsComponentAttachments.length === 1 ? '' : 's'} into the current project.`
-      : 'Implement the design shown in the attached screenshot.');
+    // Phase 5 (AI-24): If a run is active, queue typed follow-ups instead of dropping them
+    if (this.isGenerating) {
+      if (msg && !resumeJob && !approvedPlan && !isAutoFix && !swapCandidate) {
+        this._enqueueComposerInput(msg);
+      }
+      return;
+    }
+    if (!msg && !this.wsAttachments.length && !this.wsComponentAttachments.length && !swapCandidate) return;
+
+    if (!isAutoFix && !resumeJob) {
+      this._autoFixAttempts = 0;
+      this._autoFixPausedNoticeShown = false;
+    }
+
+    const finalMsg = msg || (swapCandidate
+      ? `Replace the ${swapOptions?.targetLabel || swapOptions?.targetSlot || 'selected'} section with "${swapCandidate.name}" from ${swapCandidate.libraryName || 'UI Library'}.`
+      : this.wsComponentAttachments.length
+        ? `Apply the attached ${this.wsComponentAttachments.map((c) => `"${c.name}"`).join(', ')} UI component${this.wsComponentAttachments.length === 1 ? '' : 's'} into the current project.`
+        : 'Implement the design shown in the attached screenshot.');
     if (!this.activeProjectId) {
       if (resumeJob?.projectId && this.projectsList.some((p) => p.id === resumeJob.projectId)) {
         this.openProject(resumeJob.projectId);
@@ -3110,37 +3665,47 @@ export class WebForgeStudio {
       }
     }
 
-    // Intercept when Plan Mode is toggled ON (unless resuming or executing an already-approved plan)
-    if (this.agentPrefs.planMode && !resumeJob && !approvedPlan) {
+    // Intercept when Plan Mode is toggled ON (unless resuming, auto-fixing, swapping a section, or executing an already-approved plan)
+    if (this.agentPrefs.planMode && !resumeJob && !approvedPlan && !isAutoFix && !swapCandidate) {
       await this._runPlanModeTurn(finalMsg);
       return;
     }
 
     const isResume = !!resumeJob;
-    const attachments = isResume
+    const attachments = isResume || isAutoFix
       ? []
       : approvedPlan
         ? (approvedPlan.attachments || [])
         : this.wsAttachments.slice();
-    const componentAttachments = isResume
+    const componentAttachments = isResume || isAutoFix
       ? []
       : approvedPlan
         ? (approvedPlan.componentAttachments || [])
         : this.wsComponentAttachments.slice();
-    if (!isResume) {
+
+    const displayComponents = swapCandidate ? [swapCandidate, ...componentAttachments] : componentAttachments;
+
+    if (!isResume && !isInPlaceRetry) {
+      this._settlePriorFailedAlerts();
       this.saveVFSHistory();
       const attHtml = attachments.length
         ? `<div class="msg-attachments">${attachments.map((a) => `<img src="${escapeHtml(a.dataUrl)}" alt="${escapeHtml(a.name)}">`).join('')}</div>`
         : '';
-      const compHtml = componentAttachments.length
-        ? `<div class="msg-component-chips">${componentAttachments.map((c) => `<span class="msg-comp-chip"><span class="att-ui-dot" style="background:${escapeHtml(c.librarySwatch || '#F59E0B')}"></span><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml(c.libraryName)}</span></span>`).join('')}</div>`
+      const compHtml = displayComponents.length
+        ? `<div class="msg-component-chips">${displayComponents.map((c) => `<span class="msg-comp-chip"><span class="att-ui-dot" style="background:${escapeHtml(c.librarySwatch || '#F59E0B')}"></span><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml(c.libraryName || 'UI Library')}</span></span>`).join('')}</div>`
         : '';
       const displayBubbleText = approvedPlan
         ? `Approved plan — building "${approvedPlan.originalPrompt.slice(0, 120)}"`
-        : finalMsg;
-      this._addMessageBubble('user', `${attHtml}${compHtml}<div>${escapeHtml(displayBubbleText)}</div>`, { rawText: displayBubbleText });
+        : isAutoFix && autoFixAttempt > 0
+          ? `Auto-fix attempt ${autoFixAttempt}/${MAX_AUTO_FIX_ATTEMPTS} — resolving preview/import errors…`
+          : finalMsg;
+      this._addMessageBubble('user', `${attHtml}${compHtml}<div>${escapeHtml(displayBubbleText)}</div>`, {
+        rawText: displayBubbleText,
+        attachmentsHtml: attHtml,
+        componentsHtml: compHtml,
+      });
       this._saveChatHistory();
-      if (!approvedPlan) {
+      if (!approvedPlan && !isAutoFix && !customUserMessage) {
         if (input) {
           input.value = '';
           input.style.height = 'auto';
@@ -3148,62 +3713,137 @@ export class WebForgeStudio {
         this.wsAttachments = [];
         this.wsComponentAttachments = [];
         this._renderAttachments('ws');
+      } else if (swapCandidate) {
+        this.wsComponentAttachments = [];
+        this._renderAttachments('ws');
       }
       this._setRetryAvailable(false);
-    } else if (resumeJob.historyBefore) {
+    } else if (resumeJob?.historyBefore) {
       this.conversationHistory = Array.isArray(resumeJob.historyBefore) ? resumeJob.historyBefore.slice() : this.conversationHistory;
     }
 
-    const turnId = 'turn-' + generateId();
+    const turnId = isInPlaceRetry ? retryTurnId : ('turn-' + generateId());
     const vfsBeforeTurn = JSON.parse(JSON.stringify(this.VFS));
     this.turnBaselines[turnId] = vfsBeforeTurn;
+    this._turnJobMap.set(turnId, {
+      turnId,
+      userMessage: finalMsg,
+      projectId: this.activeProjectId,
+      historyBefore: this.conversationHistory.slice(),
+    });
 
-    let aiBubbleId = null;
+    if (this.isPipelineV2Enabled() && !resumeJob && !isInPlaceRetry && !isAutoFix && !swapCandidate) {
+      await this._runPipelineV2Turn(finalMsg, { turnId, vfsBeforeTurn });
+      return;
+    }
+
+    let aiBubbleId = isInPlaceRetry ? (this._turnBubbleMap.get(turnId) || null) : null;
+    if (aiBubbleId && !document.getElementById(aiBubbleId)) aiBubbleId = null;
 
     try {
       this.isGenerating = true;
       this._userStoppedGeneration = false;
       this._updateGeneratingUI(true);
-      this.preview.showLoader(isResume ? 'Resuming generation…' : 'AI is building…', 'Analyzing context and streaming code…');
+      this.preview.showLoader(
+        isResume
+          ? 'Resuming generation…'
+          : isAutoFix && autoFixAttempt > 0
+            ? `Auto-fixing (${autoFixAttempt}/${MAX_AUTO_FIX_ATTEMPTS})…`
+            : 'AI is building…',
+        'Analyzing context and streaming code…'
+      );
 
       const activeProj = this._getActiveProject();
-      const elementCtx = this.preview.getSelectedElementContext();
+      const elementCtx = swapOptions?.domContext || this.preview.getSelectedElementContext();
       if (!isResume) this.preview.clearSelectedElement();
 
       const activeUiLib = this.uiLibraryManager.getActiveLibrary();
       let uiLibraryGuide = activeUiLib ? this.uiLibraryManager.buildPromptGuide(activeUiLib.id) : '';
-      if (!isResume && activeUiLib?.isRemoteCatalog && finalMsg) {
+      if (!isResume && !isAutoFix && !swapCandidate && activeUiLib?.isRemoteCatalog && finalMsg) {
         const matchedRef = await this.uiLibraryManager.fetchRemoteAiMatches(activeUiLib.id, finalMsg, 2);
         if (matchedRef) uiLibraryGuide = `${uiLibraryGuide}\n\n${matchedRef}`;
       }
-      const baseSystemPrompt = this.skillManager.getSystemPrompt(activeProj?.customInstructions || '');
+      const baseSystemPrompt = this.skillManager.getSystemPrompt(this._getEffectiveCustomInstructions(activeProj));
       const systemPrompt = uiLibraryGuide ? `${baseSystemPrompt}\n\n${uiLibraryGuide}` : baseSystemPrompt;
       const hasUserAskedBefore = this.conversationHistory.some((m) => m.role === 'user') || isResume;
-      const requestMode = classifyRequestMode(finalMsg, hasUserAskedBefore, this.preview.activeErrors || []);
+      const isStarterVfs = isStarterBoilerplateVfs(this.VFS);
+      const requestMode = isAutoFix
+        ? 'DEBUG'
+        : swapCandidate
+          ? 'EDIT'
+          : classifyRequestMode(finalMsg, hasUserAskedBefore, this.preview.activeErrors || [], { isStarterVfs });
 
-      // Auto-bundle selected UI library kit into project before generating in BUILD mode
-      if (!isResume && activeUiLib && requestMode === 'BUILD' && !isHtmlVfs(this.VFS) && !this.VFS['src/components/ui.jsx']) {
+      // Auto-bundle selected UI library kit into project before generating in BUILD or EDIT mode
+      if (!isResume && activeUiLib && (requestMode === 'BUILD' || requestMode === 'EDIT') && !isHtmlVfs(this.VFS) && !this.VFS['src/components/ui.jsx']) {
         const { nextVfs } = this.uiLibraryManager.applyLibraryToVfs(this.VFS, activeUiLib.id);
         this.VFS = nextVfs;
         this._saveVFS();
         this._renderFileTree();
       }
 
-      const { contextText: fileContext } = buildFileContext({
+      // ── Step 0: Verbatim UI Library Component Injection into VFS ──
+      let hydratedComponents = [];
+      if (!isResume && !isAutoFix && displayComponents.length) {
+        hydratedComponents = await Promise.all(
+          displayComponents.map(async (c) => {
+            if (c && !c.code && !c.renderedHtml && c.isRemote) {
+              return (await hydrateCandidateDetail(this.uiLibraryManager, c)) || c;
+            }
+            return c;
+          })
+        );
+      }
+
+      let injectedEntries = [];
+      let attachedComponentsPrompt = '';
+      if (hydratedComponents.length && !isHtmlVfs(this.VFS)) {
+        const injection = injectLibraryComponentsIntoVfs(this.VFS, hydratedComponents);
+        injectedEntries = injection.injectedEntries || [];
+        if (injectedEntries.length) {
+          this.VFS = injection.nextVfs;
+          this._saveVFS();
+          this._renderFileTree();
+          attachedComponentsPrompt = buildInjectedComponentPrompt(injectedEntries, {
+            targetSlot: swapOptions?.targetSlot || '',
+            targetLabel: swapOptions?.targetLabel || '',
+            domContext: swapOptions?.domContext || '',
+            adherence: swapOptions?.adherence || (swapCandidate ? 'strict' : 'adapt'),
+            customNotes: swapOptions?.customNotes || '',
+          });
+        }
+      }
+      if (!attachedComponentsPrompt && swapCandidate) {
+        attachedComponentsPrompt = buildSectionSwapPrompt({
+          targetSlot: swapOptions?.targetSlot || 'hero',
+          targetLabel: swapOptions?.targetLabel || '',
+          domContext: swapOptions?.domContext || '',
+          candidate: hydratedComponents[0] || swapCandidate,
+          adherence: swapOptions?.adherence || 'strict',
+          customNotes: swapOptions?.customNotes || '',
+        });
+      } else if (!attachedComponentsPrompt && hydratedComponents.length) {
+        attachedComponentsPrompt = formatAttachedComponentsForPrompt(hydratedComponents);
+      }
+
+      const debugErrorCtx =
+        requestMode === 'DEBUG' || isAutoFix
+          ? [this.preview?.getDebugContext?.() || '', (collectStaticProjectIssues(this.VFS) || []).join('\n')].filter(Boolean).join('\n')
+          : '';
+      const { contextText: fileContext, includedPaths: includedCtxPaths, omittedPaths: omittedCtxPaths } = buildFileContext({
         vfs: this.VFS,
         message: finalMsg,
         mode: requestMode,
         activeFilePath: this.activeFilePath,
         pinnedFiles: activeProj?.pinnedFiles || [],
+        errorContext: debugErrorCtx,
       });
       const projectSummary = safeStorageGet(`wf_project_summary_${this.activeProjectId}`, '');
       const modeInstructions = buildModeInstructions(requestMode);
 
-      const attachedComponentsPrompt = formatAttachedComponentsForPrompt(componentAttachments);
       let userTextPrompt = [
         elementCtx,
         projectSummary ? `Current project summary:\n${projectSummary}` : '',
-        hasUserAskedBefore ? `Current codebase:\n\n${fileContext}` : `Initial starter codebase:\n\n${fileContext}`,
+        (hasUserAskedBefore && !isStarterVfs) ? `Current codebase:\n\n${fileContext}` : `Initial starter codebase:\n\n${fileContext}`,
         `User instruction:\n${finalMsg}`,
         attachedComponentsPrompt,
         modeInstructions,
@@ -3219,26 +3859,123 @@ export class WebForgeStudio {
         ].join('\n');
       }
 
+      const turnStartTs = Date.now();
+      const ctxBudgetSnap = estimateContextBudget({
+        systemPrompt,
+        vfsContext: fileContext,
+        history: this.conversationHistory.slice(-10),
+        userPrompt: finalMsg,
+        attachments,
+        contextWindow: this.provider?.getEffectiveContextBudget?.()?.maxTokens || 32768,
+      });
       const activityTurn = createActivityTurnState({
         turnId,
         mode: requestMode,
         prompt: finalMsg,
         isResume,
-        startedAt: Date.now(),
+        startedAt: turnStartTs,
       });
+      activityTurn.blindAudit = {
+        ...parseBlindPayloadAudit({
+          systemPrompt,
+          userPrompt: userTextPrompt,
+          history: this.conversationHistory.slice(-10),
+          model: this.provider?.model || 'unconfigured',
+          providerId: this.provider?.type || '',
+          includedPaths: includedCtxPaths,
+          omittedPaths: omittedCtxPaths,
+        }),
+        isSimulated: Boolean(this.provider?.isSimulationActive?.()),
+        scenario: this.provider?.simulationScenario || 'clean',
+        recoverySteps: [],
+      };
+      const providerMeta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+      if (isInPlaceRetry) {
+        this.v1StreamAdapter.beginRetry(turnId, {
+          startedAt: turnStartTs,
+          model: {
+            id: providerMeta.modelId || 'unconfigured',
+            provider: providerMeta.providerName || this.provider?.type || '',
+            effort: this.provider?.thinkingBudget || 'auto',
+          },
+          ctxUsed: ctxBudgetSnap?.total || 0,
+          ctxMax: ctxBudgetSnap?.limit || 32768,
+        });
+        this.v1StreamAdapter.recordStep(turnId, {
+          id: 'step-context',
+          label: 'Prepared workspace context',
+          kind: 'plan',
+          status: 'done',
+          durationMs: 0,
+          ts: turnStartTs,
+        });
+      } else {
+        this.v1StreamAdapter.beginTurn({
+          turnId,
+          projectId: this.activeProjectId || 'default',
+          legacyMode: requestMode,
+          model: {
+            id: providerMeta.modelId || 'unconfigured',
+            provider: providerMeta.providerName || this.provider?.type || '',
+            effort: this.provider?.thinkingBudget || 'auto',
+          },
+          prompt: finalMsg,
+          attachments,
+          pinnedPaths: activeProj?.pinnedFiles || [],
+          ctxUsed: ctxBudgetSnap?.total || 0,
+          ctxMax: ctxBudgetSnap?.limit || 32768,
+          startedAt: turnStartTs,
+        });
+      }
+      this._activeNormalizedTurnId = turnId;
+      if (injectedEntries.length) {
+        const injectLabel = `Injected ${injectedEntries.map((e) => e.componentName).join(', ')} into ${injectedEntries.map((e) => e.path).join(', ')}`;
+        addOrUpdateActivityStep(activityTurn, {
+          key: 'component-inject',
+          label: injectLabel,
+          status: 'done',
+        });
+        this.v1StreamAdapter.recordStep(turnId, {
+          id: 'step-component-inject',
+          label: injectLabel,
+          kind: 'assemble',
+          status: 'done',
+          ts: Date.now(),
+        });
+      }
       this._activityTurns.set(turnId, activityTurn);
 
-      aiBubbleId = this._addMessageBubble('ai', this._renderLovableCardHtml(activityTurn));
+      if (!aiBubbleId) {
+        aiBubbleId = this._addMessageBubble('ai', this._renderLovableCardHtml(activityTurn), {
+          mode: requestMode,
+          model: this.provider?.model || 'unconfigured',
+        });
+      }
+      if (aiBubbleId) {
+        this._turnBubbleMap.set(turnId, aiBubbleId);
+        this._syncLovableTurnBubble(aiBubbleId, activityTurn);
+      }
       const processedFiles = new Set();
       this._saveChatHistory();
 
-      const startTime = Date.now();
+      const startTime = turnStartTs;
       let webSearchContext = '';
 
-      // ── Step 1: Free Keyless Web Search Grounding (when enabled or /search) ──
-      if (!isResume && shouldAutoRunWebSearch({ enabled: this.agentPrefs.webSearch, userMessage: finalMsg })) {
+      // ── Step 1: Smart Opt-In Web Search Grounding (OFF by default; only runs when enabled + factual intent or /search) ──
+      const hasComponents = hydratedComponents.length > 0 || Boolean(swapCandidate);
+      if (
+        !isResume &&
+        !isAutoFix &&
+        shouldAutoRunWebSearch({
+          enabled: this.agentPrefs.webSearch,
+          userMessage: finalMsg,
+          hasComponentAttachments: hasComponents,
+          isSectionSwap: Boolean(swapCandidate),
+        })
+      ) {
         const searchQuery = extractSearchQuery(finalMsg);
         if (searchQuery) {
+          const searchStart = Date.now();
           activityTurn.headline = `Searching web…`;
           activityTurn.activeDetail = searchQuery.slice(0, 44);
           addOrUpdateActivityStep(activityTurn, {
@@ -3246,9 +3983,22 @@ export class WebForgeStudio {
             label: `Searching web for "${searchQuery.slice(0, 42)}"`,
             status: 'active',
           });
+          this.v1StreamAdapter.recordToolCall(turnId, {
+            id: 'tool-web-search',
+            name: 'Web Search',
+            summary: searchQuery.slice(0, 48),
+            status: 'running',
+            durationMs: 0,
+            ts: searchStart,
+          });
           this._syncLovableTurnBubble(aiBubbleId, activityTurn);
           try {
-            const searchRes = await performWebSearch(searchQuery, { limit: 5 });
+            const searchRes = await performWebSearch(searchQuery, {
+              limit: 5,
+              provider: this.agentPrefs.searchProvider || 'free',
+              apiKey: this.agentPrefs.searchApiKey || '',
+            });
+            const searchDurationMs = Math.max(1, Date.now() - searchStart);
             if (searchRes?.results?.length) {
               webSearchContext = formatSearchResultsForPrompt(searchRes);
               userTextPrompt = `${webSearchContext}\n\n${userTextPrompt}`;
@@ -3260,14 +4010,31 @@ export class WebForgeStudio {
                 label: `Grounded with ${searchRes.results.length} web results (${searchRes.engine || 'Web'})`,
                 status: 'done',
               });
+              this.v1StreamAdapter.recordToolCall(turnId, {
+                id: 'tool-web-search',
+                name: 'Web Search',
+                summary: `${searchRes.results.length} results (${searchRes.engine || 'Web'})`,
+                status: 'done',
+                durationMs: searchDurationMs,
+                ts: Date.now(),
+              });
+              this.v1StreamAdapter.recordWebSources(turnId, searchRes.results, searchRes.engine || 'Web', Date.now());
               activityTurn.headline = 'Building from live context…';
               activityTurn.activeDetail = `${searchRes.results.length} web sources ready`;
               this._syncLovableTurnBubble(aiBubbleId, activityTurn);
             } else {
               addOrUpdateActivityStep(activityTurn, {
                 key: 'web-search',
-                label: 'Web search completed (no extra hits)',
+                label: searchRes?.error ? `Web search skipped (${searchRes.error.slice(0, 60)})` : 'Web search completed (no extra hits)',
                 status: 'done',
+              });
+              this.v1StreamAdapter.recordToolCall(turnId, {
+                id: 'tool-web-search',
+                name: 'Web Search',
+                summary: searchRes?.error ? 'Skipped' : 'No extra hits',
+                status: 'done',
+                durationMs: searchDurationMs,
+                ts: Date.now(),
               });
               this._syncLovableTurnBubble(aiBubbleId, activityTurn);
             }
@@ -3297,13 +4064,15 @@ export class WebForgeStudio {
       let parsedSplit = { content: '', reasoning: '' };
       let usedSubAgentsSuccess = false;
 
-      // ── Step 2: Parallel Sub-Agents Attempt (auto-falls back sequentially or to single agent) ──
+      // ── Step 2: Opt-In Parallel Sub-Agents Attempt (disabled by default; always skipped for swaps/components) ──
       const trySubAgents = shouldUseSubAgents({
         mode: requestMode,
         userMessage: finalMsg,
         existingFiles: this.VFS,
         enabled: this.agentPrefs.subAgents,
         isResume,
+        hasComponentAttachments: hasComponents,
+        isSectionSwap: Boolean(swapCandidate),
       });
 
       if (trySubAgents) {
@@ -3337,6 +4106,10 @@ export class WebForgeStudio {
                 status: 'running',
                 meta: 'running…',
               }));
+              this.v1StreamAdapter.recordSubAgentPlan(turnId, plan, {
+                mode: `Parallel · ${plan.length} lane${plan.length === 1 ? '' : 's'}`,
+                ts: Date.now(),
+              });
               this._syncLovableTurnBubble(aiBubbleId, activityTurn);
             },
             onAgentUpdate: (upd) => {
@@ -3349,6 +4122,19 @@ export class WebForgeStudio {
                 else target.meta = upd.chars ? `${Math.ceil(upd.chars / 4)}t · ${upd.elapsedSec || 0}s` : 'running…';
                 if (upd.activeFile) target.targetFiles = upd.activeFile;
               }
+              this.v1StreamAdapter.recordSubAgent(turnId, {
+                id: upd.id,
+                role: upd.role || target?.role || 'Sub-Agent',
+                status: upd.status || 'running',
+                targetPaths: upd.activeFile
+                  ? [upd.activeFile]
+                  : target?.targetFiles
+                    ? String(target.targetFiles).split(',').map((p) => p.trim()).filter(Boolean)
+                    : [],
+                durationMs: upd.elapsedSec ? Math.round(Number(upd.elapsedSec) * 1000) : 0,
+                detail: target?.meta || '',
+                ts: Date.now(),
+              });
               if (upd.activeFile) {
                 activityTurn.headline = `Writing ${upd.activeFile}…`;
                 activityTurn.activeDetail = `${upd.role || 'Sub-agent'} active`;
@@ -3418,22 +4204,28 @@ export class WebForgeStudio {
           systemPrompt,
           userPayload,
           (chunk, full, sseReasoning) => {
+            const now = Date.now();
             if (this._activeGenJob) this._activeGenJob.streamedCode = full;
             const split = splitReasoningContent(full);
             const combinedReasoning = [sseReasoning, split.reasoning].filter(Boolean).join('\n\n').trim();
             latestReasoning = combinedReasoning;
 
+            // Phase 3: Feed normalized event adapter (complete-only file steps + honest sliding-window tok/s)
+            const prevEmittedCount = processedFiles.size;
+            const ingested = this.v1StreamAdapter.ingestChunk(turnId, {
+              fullText: full,
+              explicitReasoning: sseReasoning || '',
+              now,
+              ctxUsed: ctxBudgetSnap?.total || 0,
+              ctxMax: ctxBudgetSnap?.limit || 32768,
+            });
+
             if (combinedReasoning) {
               activityTurn.reasoning = combinedReasoning;
               activityTurn.isThinking = Boolean(split.isThinking);
               if (split.isThinking && processedFiles.size === 0) {
-                activityTurn.headline = 'Thinking through architecture…';
+                activityTurn.headline = 'Thinking…';
                 activityTurn.activeDetail = `${combinedReasoning.length.toLocaleString()} chars`;
-                addOrUpdateActivityStep(activityTurn, {
-                  key: 'thinking',
-                  label: 'Reasoning through layout & components',
-                  status: 'active',
-                });
               }
             }
 
@@ -3443,22 +4235,26 @@ export class WebForgeStudio {
             this._renderFileTree();
             this._scheduleGenCheckpoint(full);
 
-            const activeWrite = detectActiveWritingFile(full);
+            // Emit activity steps ONLY for complete header paths (zero "Writing src" / "Writing src/App" fragments)
+            const completePaths = ingested?.completePaths || [];
             let fileChanged = false;
-            if (activeWrite) {
-              this.preview.showLoader('AI is writing code…', activeWrite);
-              activityTurn.headline = `Writing ${activeWrite}…`;
-              activityTurn.activeDetail = `${processedFiles.size + (processedFiles.has(activeWrite) ? 0 : 1)} file${processedFiles.size === 0 ? '' : 's'} touched`;
-              if (!processedFiles.has(activeWrite)) {
-                processedFiles.add(activeWrite);
-                fileChanged = true;
-                addOrUpdateActivityStep(activityTurn, {
-                  key: `file:${activeWrite}`,
-                  label: 'Writing',
-                  codeLabel: activeWrite,
-                  status: 'active',
-                });
+            if (completePaths.length) {
+              const latestComplete = completePaths[completePaths.length - 1];
+              this.preview.showLoader('AI is writing code…', latestComplete);
+              activityTurn.headline = `Writing ${latestComplete}`;
+              for (const fp of completePaths) {
+                if (!processedFiles.has(fp)) {
+                  processedFiles.add(fp);
+                  fileChanged = true;
+                  addOrUpdateActivityStep(activityTurn, {
+                    key: `file:${fp}`,
+                    label: 'Writing',
+                    codeLabel: fp,
+                    status: 'active',
+                  });
+                }
               }
+              activityTurn.activeDetail = `${processedFiles.size} file${processedFiles.size === 1 ? '' : 's'} touched`;
             }
 
             if (this.activeFilePath && updatedVFS[this.activeFilePath]) {
@@ -3468,14 +4264,14 @@ export class WebForgeStudio {
               }
             }
 
-            const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-            const tokCount = Math.ceil(full.length / 4);
+            const elapsed = ((now - startTime) / 1000).toFixed(1);
+            const tokCount = ingested?.outTok || Math.ceil(full.length / 4);
             activityTurn.elapsedSec = elapsed;
             activityTurn.tokens = tokCount;
+            activityTurn.tps = ingested?.tps || 0;
             this._updateStatusBar({ tokens: tokCount, time: elapsed });
 
-            const now = Date.now();
-            if (fileChanged || now - lastUiSync > 140) {
+            if (fileChanged || processedFiles.size !== prevEmittedCount || now - lastUiSync > 140) {
               lastUiSync = now;
               this._syncLovableTurnBubble(aiBubbleId, activityTurn);
             }
@@ -3487,20 +4283,43 @@ export class WebForgeStudio {
         parsedSplit = splitReasoningContent(streamedCode);
         finalPaths = getParsedFilePaths(parsedSplit.content, { includePartial: false });
 
+        if (this.provider?.lastBlindPayloadAudit && activityTurn?.blindAudit) {
+          activityTurn.blindAudit.injectedFault = this.provider.lastBlindPayloadAudit.injectedFault || null;
+          activityTurn.blindAudit.attemptNumber = this.provider.lastBlindPayloadAudit.attemptNumber || 1;
+        }
+
         if (!finalPaths.length && requestMode !== 'DISCUSS') {
+          activityTurn.blindAudit?.recoverySteps?.push('Format repair triggered (missing file blocks)');
           activityTurn.headline = 'Formatting generated files…';
           activityTurn.activeDetail = 'Normalizing file blocks';
+          this.v1StreamAdapter.recordStep(turnId, {
+            id: 'step-format-blocks',
+            label: 'Normalizing file blocks',
+            kind: 'repair',
+            status: 'running',
+            ts: Date.now(),
+          });
           this._syncLovableTurnBubble(aiBubbleId, activityTurn);
           this.preview.showLoader('Formatting output…', 'Requesting structured file blocks…');
           const repaired = await this.provider.generate(
             systemPrompt,
-            `Convert the following response strictly into WebForge ### FILE: path/to/file.ext fenced blocks without extra prose.\n\nOriginal request: ${finalMsg}\n\nPrevious output:\n${parsedSplit.content}`,
+            `Convert the following response strictly into WebForge ### FILE: path/to/file.ext fenced blocks without extra prose.\n\nWorkspace files:\n${Object.keys(this.VFS).sort().join(', ')}\n\nOriginal request: ${finalMsg}\n\nPrevious output:\n${parsedSplit.content}`,
             () => {},
             []
           );
           streamedCode = repaired;
           parsedSplit = splitReasoningContent(repaired);
           finalPaths = getParsedFilePaths(parsedSplit.content, { includePartial: false });
+          if (finalPaths.length) {
+            activityTurn.blindAudit?.recoverySteps?.push(`Format repair succeeded (${finalPaths.join(', ')})`);
+          }
+          this.v1StreamAdapter.recordStep(turnId, {
+            id: 'step-format-blocks',
+            label: finalPaths.length ? 'Normalized file blocks' : 'No file blocks returned',
+            kind: 'repair',
+            status: finalPaths.length ? 'done' : 'failed',
+            ts: Date.now(),
+          });
         }
 
         if (!finalPaths.length) {
@@ -3513,15 +4332,22 @@ export class WebForgeStudio {
               elapsedSec: ((Date.now() - startTime) / 1000).toFixed(1),
               tokens: estimateTokens(streamedCode),
             });
+            this.v1StreamAdapter.completeTurn(turnId, { now: Date.now() });
             if (bubbleEl) {
-              const triggerHtml = latestReasoning || activityTurn.webSources.length
-                ? this._renderLovableCardHtml(activityTurn)
-                : '';
-              bubbleEl.querySelector('.message-content').innerHTML = `${triggerHtml}<div class="ai-prose">${escapeHtml(cleanAnswer)}</div>`;
-              this._bindChatMessageActions(bubbleEl);
-              this._safeCreateIcons(bubbleEl);
+              const normTurn = this.chatTurnStore.getTurn(turnId);
+              const proseHtml = renderStreamingMarkdown(cleanAnswer);
+              if (normTurn) {
+                this._mountTurnActivityInBubble(bubbleEl, normTurn, { proseHtml });
+              } else {
+                const contentEl = bubbleEl.querySelector('.message-content');
+                if (contentEl) contentEl.innerHTML = `<div class="ai-prose">${proseHtml}</div>`;
+                this._bindChatMessageActions(bubbleEl);
+                this._safeCreateIcons(bubbleEl);
+              }
+              this._chatScrollCtrl?.scrollToBottom({ force: false, smooth: true });
             }
-            if (this._openActivityTurnId === turnId) this._renderActivityDrawer(activityTurn);
+            this._updateTopbarStatusIsland(turnId);
+            if (this.stageView === 'inspector' && this._openActivityTurnId === turnId) this._renderActivityDrawer(activityTurn);
             this.conversationHistory.push(
               { role: 'user', content: finalMsg },
               { role: 'assistant', content: cleanAnswer.slice(0, 1200) }
@@ -3539,7 +4365,41 @@ export class WebForgeStudio {
         const finalVFS = parseStreamedVFS(parsedSplit.content, this.VFS, { includePartial: false });
         Object.assign(this.VFS, finalVFS);
         applyStructuredFileOps(this.VFS, parsedSplit.content);
+
+        // If the model truncated its final file block (common on slower local models when hitting max_tokens),
+        // request a single focused completion for the truncated file(s) so src/App.jsx isn't silently dropped.
+        const truncatedPaths = getTruncatedFilePaths(parsedSplit.content).filter((p) => !finalPaths.includes(p));
+        if (truncatedPaths.length && requestMode !== 'DISCUSS' && !this._userStoppedGeneration) {
+          const missingTarget = truncatedPaths[0];
+          activityTurn.blindAudit?.recoverySteps?.push(`Truncated continuation triggered (${truncatedPaths.join(', ')})`);
+          activityTurn.headline = `Completing ${missingTarget}…`;
+          activityTurn.activeDetail = 'Finishing truncated file block';
+          this._syncLovableTurnBubble(aiBubbleId, activityTurn);
+          this.preview.showLoader('Completing output…', `Finishing ${missingTarget}…`);
+          try {
+            const partialTail = parsedSplit.content.slice(-1800);
+            const vfsSummaryList = Object.keys(this.VFS).sort().join(', ');
+            const continued = await this.provider.generate(
+              systemPrompt,
+              `Your previous output was truncated before closing the code block for ${missingTarget}. Output ONLY the complete, valid file block(s) for: ${truncatedPaths.join(', ')} using exact ### FILE: <path> fenced syntax so the app renders cleanly.\n\nCurrent workspace files: ${vfsSummaryList}\n\nOriginal request: ${finalMsg}\n\nTruncated tail for continuity:\n${partialTail}`,
+              () => {},
+              []
+            );
+            const contSplit = splitReasoningContent(continued);
+            const contPaths = getParsedFilePaths(contSplit.content, { includePartial: false });
+            if (contPaths.length) {
+              const contVfs = parseStreamedVFS(contSplit.content, this.VFS, { includePartial: false });
+              Object.assign(this.VFS, contVfs);
+              applyStructuredFileOps(this.VFS, contSplit.content);
+              finalPaths = [...new Set([...finalPaths, ...contPaths])];
+              activityTurn.blindAudit?.recoverySteps?.push(`Continuation completed (${contPaths.join(', ')})`);
+            }
+          } catch (contErr) {
+            if (contErr?.name === 'AbortError') throw contErr;
+          }
+        }
       }
+      reconcileUpdatedVfs(vfsBeforeTurn, finalPaths, this.VFS);
       this._ensureValidActiveFile(this.activeFilePath);
       this._saveVFS();
       this._renderFileTree();
@@ -3568,19 +4428,32 @@ export class WebForgeStudio {
         this.activeProjectId
       );
 
-      // Finalize Lovable-style minimal turn card & sync Activity Side Screen
-      const elapsedFinal = ((Date.now() - startTime) / 1000).toFixed(1);
+      // Finalize turn in normalized store & sync timeline + top-bar Status Island + docked Inspector
+      const doneNow = Date.now();
+      const elapsedFinal = ((doneNow - startTime) / 1000).toFixed(1);
       const finalTokenCount = estimateTokens(streamedCode);
       addOrUpdateActivityStep(activityTurn, {
         key: 'checkpoint',
         label: 'Compiled preview & saved checkpoint',
         status: 'done',
       });
+      this.v1StreamAdapter.recordStep(turnId, {
+        id: 'step-checkpoint',
+        label: 'Compiled preview & saved checkpoint',
+        kind: 'commit',
+        status: 'done',
+        ts: doneNow,
+      });
+      this.v1StreamAdapter.completeTurn(turnId, {
+        fileDiffs,
+        checkpoint: cp?.id ? { id: cp.id, label: 'Checkpoint saved' } : null,
+        now: doneNow,
+      });
       finalizeActivityTurn(activityTurn, {
         status: 'done',
         headline: fileDiffs.length
           ? `Edited ${fileDiffs.length} file${fileDiffs.length === 1 ? '' : 's'}`
-          : 'App ready',
+          : 'Done',
         elapsedSec: elapsedFinal,
         tokens: finalTokenCount,
         files: fileDiffs,
@@ -3596,41 +4469,51 @@ export class WebForgeStudio {
       this.preview.update(this.VFS);
       this._scheduleThumbnailCapture(true);
       this.preview.hideLoader();
-      this.switchWorkspaceView('preview');
-      this.showToast('Build compiled cleanly');
+      if (this.stageView !== 'inspector') {
+        this.switchWorkspaceView('preview');
+      }
+      this.showPromiseToast({
+        message: fileDiffs.length
+          ? `Built cleanly · ${fileDiffs.length} file${fileDiffs.length === 1 ? '' : 's'} updated`
+          : 'Build completed cleanly',
+        tone: 'success',
+        actionLabel: cp?.beforeFiles && cp?.id ? 'Undo' : '',
+        onAction: cp?.beforeFiles && cp?.id ? () => this.revertToBeforeCheckpoint(cp.id) : null,
+      });
       this._setRetryAvailable(false);
       this._schedulePostGenVerify();
     } catch (e) {
       this.preview.hideLoader();
       const isConn = this._isConnectionError(e);
       const turnRecord = this._activityTurns.get(turnId);
+      const errNow = Date.now();
+      const providerMeta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+      let classifiedErr = null;
+      if (this._userStoppedGeneration) {
+        this.v1StreamAdapter.stopTurn(turnId, { now: errNow });
+      } else {
+        classifiedErr = this.v1StreamAdapter.failTurn(turnId, e, {
+          context: {
+            providerName: providerMeta.providerName,
+            modelId: providerMeta.modelId || 'the active model',
+            endpointUrl: providerMeta.endpointUrl,
+          },
+          now: errNow,
+        });
+      }
       if (turnRecord) {
         finalizeActivityTurn(turnRecord, {
           status: this._userStoppedGeneration ? 'stopped' : 'error',
-          headline: this._userStoppedGeneration ? 'Generation stopped' : (isConn ? 'Connection issue' : 'Build error'),
-          errorMessage: e?.message || 'Generation interrupted',
+          headline: this._userStoppedGeneration ? 'Stopped' : (isConn ? 'Connection issue' : 'Failed'),
+          errorMessage: classifiedErr?.humanMessage || e?.message || 'Generation interrupted',
         });
-        if (this._openActivityTurnId === turnId) this._renderActivityDrawer(turnRecord);
+        if (this.stageView === 'inspector' && this._openActivityTurnId === turnId) this._renderActivityDrawer(turnRecord);
       }
-      if (aiBubbleId) {
-        const bubbleEl = document.getElementById(aiBubbleId);
-        if (bubbleEl) {
-          const retryBtn = !this._userStoppedGeneration
-            ? `<button type="button" class="btn btn-outline btn-sm msg-retry-btn" data-action="retry-gen"><i data-lucide="rotate-cw"></i> ${isConn ? 'Retry connection' : 'Retry'}</button>`
-            : '';
-          const inspectBtn = turnRecord
-            ? `<button type="button" class="btn btn-ghost btn-sm" data-open-activity-turn="${escapeHtml(turnId)}" data-activity-json="${escapeHtml(serializeTurnActivity(turnRecord))}">View Activity</button>`
-            : '';
-          bubbleEl.querySelector('.message-content').innerHTML = `
-            <div class="gen-error-card">
-              <strong>${isConn ? 'Connection issue' : 'Generation error'}</strong>
-              <p>${escapeHtml(e.message)}</p>
-              <div class="gen-error-actions">${retryBtn}${inspectBtn}</div>
-            </div>`;
-          bubbleEl.querySelector('[data-action="retry-gen"]')?.addEventListener('click', () => this.retryLastGeneration());
-          this._bindChatMessageActions(bubbleEl);
-          this._safeCreateIcons(bubbleEl);
-        }
+      this._updateTopbarStatusIsland(turnId);
+
+      if (aiBubbleId && this.chatTurnStore.getTurn(turnId)) {
+        // Phase 4: Renders either single-line Stopped state OR single deduplicated FB-02 Inline Alert / AI-09 Connect Card
+        this._syncLovableTurnBubble(aiBubbleId, turnRecord || { turnId });
       }
       this._saveChatHistory();
 
@@ -3642,15 +4525,25 @@ export class WebForgeStudio {
           this._flushGenCheckpoint();
         }
       } else {
-        this._lastFailedJob = { ...this._activeGenJob, status: 'running', userMessage: finalMsg, projectId: this.activeProjectId };
+        this._lastFailedJob = {
+          ...this._activeGenJob,
+          turnId,
+          status: 'running',
+          userMessage: finalMsg,
+          projectId: this.activeProjectId,
+        };
         this._saveGenJob(this._lastFailedJob);
         this._setRetryAvailable(true);
-        this.showToast(e.message || 'Generation failed', true);
+        this.showPromiseToast({
+          message: classifiedErr?.humanMessage || 'Build could not complete',
+          tone: 'error',
+        });
       }
     } finally {
       this.isGenerating = false;
       this._updateGeneratingUI(false);
       this._autoFixInFlight = false;
+      this._drainMessageQueueIfReady();
     }
   }
 
@@ -3663,31 +4556,236 @@ export class WebForgeStudio {
     this._updateGeneratingUI(false);
     this.preview.hideLoader();
     this.preview.flushStream();
+    const stoppedTurnId = this._activeNormalizedTurnId;
+    if (stoppedTurnId) {
+      this.v1StreamAdapter.stopTurn(stoppedTurnId, { now: Date.now() });
+      const bubbleId = this._turnBubbleMap.get(stoppedTurnId);
+      const legacyTurn = this._activityTurns.get(stoppedTurnId);
+      if (legacyTurn) {
+        finalizeActivityTurn(legacyTurn, { status: 'stopped', headline: 'Stopped' });
+      }
+      if (bubbleId) {
+        this._syncLovableTurnBubble(bubbleId, legacyTurn || { turnId: stoppedTurnId });
+      } else {
+        this._updateTopbarStatusIsland(stoppedTurnId);
+      }
+    }
     if (this._activeGenJob?.userMessage) {
-      this._lastFailedJob = { ...this._activeGenJob, status: 'running' };
+      this._lastFailedJob = { ...this._activeGenJob, turnId: stoppedTurnId || '', status: 'running' };
       this._saveGenJob(this._lastFailedJob);
       this._setRetryAvailable(true);
     }
-    this.showToast('Generation stopped');
+    this.showPromiseToast({
+      message: 'Generation stopped',
+      tone: 'info',
+      actionLabel: this._lastFailedJob ? 'Resume' : '',
+      onAction: this._lastFailedJob ? () => this.retryTurnInPlace(stoppedTurnId) : null,
+    });
+  }
+
+  retryTurnInPlace(turnId = '', opts = {}) {
+    if (this.isGenerating) return;
+    const savedJob = (turnId && this._turnJobMap.get(turnId)) || this._lastFailedJob || this._loadGenJob();
+    const normTurn = turnId ? this.chatTurnStore.getTurn(turnId) : null;
+    const fallbackPrompt =
+      savedJob?.userMessage ||
+      normTurn?.attempts?.[0]?.events?.find((ev) => ev.type === CHAT_EVENT_TYPES.USER_MESSAGE || ev.type === CHAT_EVENT_TYPES.BRIEF)?.text ||
+      normTurn?.attempts?.[0]?.events?.find((ev) => ev.type === CHAT_EVENT_TYPES.BRIEF)?.rawText ||
+      '';
+    if (!fallbackPrompt) {
+      return this.showPromiseToast({ message: 'Nothing to retry', tone: 'info' });
+    }
+    if (opts.lowerEffort && this.provider) {
+      this.provider.thinkingBudget = 'low';
+      this.showPromiseToast({ message: 'Lowered thinking effort to Low — retrying…', tone: 'info' });
+    }
+    if (opts.compactHistory && Array.isArray(this.conversationHistory) && this.conversationHistory.length > 4) {
+      this.conversationHistory = this.conversationHistory.slice(-4);
+      this.showPromiseToast({ message: 'Compacted earlier history — retrying…', tone: 'info' });
+    }
+    const targetProjectId = savedJob?.projectId || this.activeProjectId;
+    if (targetProjectId && targetProjectId !== this.activeProjectId) {
+      this.openProject(targetProjectId);
+    }
+    const targetTurnId = normTurn ? normTurn.id : (savedJob?.turnId || '');
+    const resumeJob = {
+      ...(savedJob || {}),
+      userMessage: fallbackPrompt,
+      projectId: targetProjectId || this.activeProjectId,
+    };
+    this._setRetryAvailable(false);
+    this.sendChatMessage({
+      retryTurnId: targetTurnId,
+      resumeJob,
+    });
   }
 
   retryLastGeneration() {
-    if (this.isGenerating) return;
-    const job = this._loadGenJob() || this._lastFailedJob;
-    if (!job?.userMessage || !job.projectId) return this.showToast('Nothing to retry', true);
-    if (job.projectId !== this.activeProjectId) this.openProject(job.projectId);
-    this._setRetryAvailable(false);
-    this.sendChatMessage({ resumeJob: job });
+    const job = this._lastFailedJob || this._loadGenJob();
+    const turnId = job?.turnId || this._activeNormalizedTurnId || '';
+    this.retryTurnInPlace(turnId);
+  }
+
+  _settlePriorFailedAlerts() {
+    const container = document.getElementById('chatMessages');
+    if (!container) return;
+    container.querySelectorAll('.wf-inline-alert:not(.is-resolved), .wf-connect-card').forEach((card) => {
+      const turnEl = card.closest('[data-turn-id]');
+      const tid = turnEl?.getAttribute('data-turn-id') || '';
+      const quiet = document.createElement('div');
+      quiet.className = 'wf-turn-footer wf-settled-alert-note';
+      quiet.innerHTML = `
+        <span>Previous attempt did not complete.</span>
+        ${tid ? `<button type="button" class="wf-btn wf-btn-xs wf-btn-ghost" data-open-activity-turn="${escapeHtml(tid)}">Inspector</button>` : ''}
+      `;
+      card.replaceWith(quiet);
+      this._bindChatMessageActions(quiet);
+    });
+  }
+
+  _syncComposerConnectCard() {
+    const readiness = inspectProviderReadiness(this.provider, PROVIDER_PRESETS);
+    this._editorComposerState = {
+      ...(this._editorComposerState || {}),
+      connectReadiness: readiness,
+    };
+    window.WebForgeEditorShell?.sync?.();
+
+    const slot = document.getElementById('wfComposerConnectSlot');
+    if (!slot) return;
+    if (readiness.ready) {
+      window.WebForgeEditorShell?.unmountConnectBanner?.();
+      slot.innerHTML = '';
+      slot.classList.add('hidden');
+      return;
+    }
+    const handlePrimary = async () => {
+      if (readiness.isLocal && typeof this.provider?.testConnection === 'function') {
+        const res = await this.provider.testConnection();
+        if (res?.ok) {
+          this._populateModelSelect();
+          this._updateConnectionStatus();
+          this._updateHomeStatusStrip();
+          this._syncComposerConnectCard();
+          this._maybeResumePendingConnectTurn?.();
+          this.showPromiseToast({ message: `Connected to ${readiness.providerName}`, tone: 'success' });
+          return;
+        }
+      }
+      this.openSettingsModal(null, 'models');
+    };
+    const handleSimulate = async () => {
+      const targetId = this.provider?.preset?.isLocal ? this.provider.type : 'strata';
+      await this.provider.enableSimulationMode(targetId);
+      this._populateModelSelect?.();
+      this._updateConnectionStatus();
+      this._updateHomeStatusStrip();
+      this._syncComposerConnectCard();
+      this._maybeResumePendingConnectTurn?.();
+      this.showPromiseToast({ message: 'Local LLM Simulation Key active (wf-sim-local)', tone: 'success' });
+    };
+
+    slot.classList.remove('hidden');
+    if (window.WebForgeEditorShell?.mountConnectBanner) {
+      window.WebForgeEditorShell.mountConnectBanner(slot, {
+        readiness,
+        onPrimaryAction: handlePrimary,
+        onSimulate: handleSimulate,
+      });
+      return;
+    }
+
+    slot.innerHTML = renderComposerConnectBanner(readiness);
+    slot.querySelector('[data-composer-connect="primary"]')?.addEventListener('click', handlePrimary);
+    slot.querySelector('[data-composer-connect="simulate"]')?.addEventListener('click', handleSimulate);
+    slot.querySelector('[data-composer-connect="switch-model"]')?.addEventListener('click', () => {
+      this.openSettingsModal(null, 'models');
+    });
+  }
+
+  _maybeResumePendingConnectTurn() {
+    const pendingTurnId = this._pendingConnectResumeTurnId;
+    if (!pendingTurnId || this.isGenerating) return;
+    const readiness = inspectProviderReadiness(this.provider, PROVIDER_PRESETS);
+    if (!readiness.ready) return;
+    this._pendingConnectResumeTurnId = null;
+    this.showPromiseToast({ message: 'Provider connected — resuming turn…', tone: 'success' });
+    this.retryTurnInPlace(pendingTurnId);
   }
 
   _schedulePostGenVerify() {
     clearTimeout(this._postGenVerifyTimer);
     this._postGenVerifyTimer = setTimeout(() => {
-      if (this.isGenerating || this._autoFixInFlight) return;
       const errors = this.preview.activeErrors || [];
       const staticIssues = collectStaticProjectIssues(this.VFS);
-      if (errors.length || staticIssues.length) {
-        this.triggerAutoFix({ silent: true, staticIssues });
+      const decision = evaluateAutoFixCircuit({
+        attempts: this._autoFixAttempts,
+        maxAttempts: MAX_AUTO_FIX_ATTEMPTS,
+        previewErrors: errors,
+        staticIssues,
+        isGenerating: this.isGenerating,
+        autoFixInFlight: this._autoFixInFlight,
+        userStopped: this._userStoppedGeneration,
+      });
+
+      if (decision.action === 'autofix') {
+        this._autoFixAttempts = decision.attemptNumber;
+        this.preview.renderErrorIndicator({
+          autoFixing: true,
+          attemptNumber: decision.attemptNumber,
+          maxAttempts: MAX_AUTO_FIX_ATTEMPTS,
+        });
+        this.showPromiseToast({
+          message: `Preview reported ${decision.errorCount} issue${decision.errorCount === 1 ? '' : 's'} — auto-fixing (${decision.attemptNumber}/${MAX_AUTO_FIX_ATTEMPTS})…`,
+          tone: 'info',
+        });
+        this.triggerAutoFix({
+          silent: true,
+          staticIssues,
+          attemptNumber: decision.attemptNumber,
+        });
+      } else if (decision.action === 'paused') {
+        this.preview.renderErrorIndicator({ paused: true });
+        this.showPromiseToast({
+          message: `Auto-fix paused after ${MAX_AUTO_FIX_ATTEMPTS} tries — inspect details or retry manually.`,
+          tone: 'error',
+        });
+        if (!this._autoFixPausedNoticeShown) {
+          this._autoFixPausedNoticeShown = true;
+          const diagList = [
+            ...errors.slice(0, 3).map((err) => ({ message: err?.message || String(err) })),
+            ...staticIssues.slice(0, 3).map((msg) => ({ message: String(msg) })),
+          ];
+          const pauseTurnId = 'turn-autofix-' + generateId();
+          const nowTs = Date.now();
+          const providerMeta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+          this.v1StreamAdapter.beginTurn({
+            turnId: pauseTurnId,
+            projectId: this.activeProjectId || 'default',
+            legacyMode: 'DEBUG',
+            model: { id: providerMeta.modelId || 'unconfigured', provider: providerMeta.providerName || '' },
+            prompt: 'Verify preview and fix errors',
+            startedAt: nowTs,
+          });
+          this.v1StreamAdapter.failTurn(pauseTurnId, { code: ERROR_CODES.COMPILE_GATE_FAILED, message: 'Auto-fix paused after maximum attempts.' }, {
+            context: {
+              providerName: providerMeta.providerName,
+              modelId: providerMeta.modelId || 'the active model',
+              diagnostics: diagList.length ? diagList : [{ message: 'Preview still reports runtime or compile errors.' }],
+            },
+            now: nowTs,
+          });
+          const bubbleId = this._addMessageBubble(
+            'ai',
+            '',
+            { mode: 'DEBUG', model: providerMeta.modelId || 'unconfigured' }
+          );
+          if (bubbleId) {
+            this._turnBubbleMap.set(pauseTurnId, bubbleId);
+            this._syncLovableTurnBubble(bubbleId, { turnId: pauseTurnId });
+          }
+          this._saveChatHistory();
+        }
       }
     }, 1500);
   }
@@ -3697,18 +4795,23 @@ export class WebForgeStudio {
       if (!opts.silent) this.showToast('Wait for current build to finish');
       return;
     }
+    if (!opts.silent) {
+      this._autoFixAttempts = 0;
+      this._autoFixPausedNoticeShown = false;
+    }
+
     const errors = this.preview.activeErrors || [];
     const staticIssues = opts.staticIssues || collectStaticProjectIssues(this.VFS);
     const debugContext = this.preview.getDebugContext();
 
     if (!errors.length && !staticIssues.length) {
       if (!opts.silent) {
-        const chatInput = document.getElementById('chatInput');
-        if (chatInput) {
-          chatInput.value = 'VERIFY & FIX MODE: Inspect the project for broken imports, invalid JSX, runtime errors, or layout bugs. Output complete changed files only if fixes are needed; otherwise reply briefly.';
-          this._autoFixInFlight = true;
-          this.sendChatMessage();
-        }
+        this._autoFixInFlight = true;
+        this.sendChatMessage({
+          isAutoFix: true,
+          autoFixAttempt: 0,
+          customUserMessage: 'VERIFY & FIX MODE: Inspect the project for broken imports, invalid JSX, runtime errors, or layout bugs. Output complete changed files only if fixes are needed; otherwise reply briefly.',
+        });
       }
       return;
     }
@@ -3719,262 +4822,642 @@ export class WebForgeStudio {
       staticIssues.length ? `\nStatic checks:\n${staticIssues.map((i) => `- ${i}`).join('\n')}` : '',
     ].filter(Boolean);
 
-    const chatInput = document.getElementById('chatInput');
-    if (chatInput) {
-      chatInput.value = parts.join('\n');
-      this._autoFixInFlight = true;
-      this.sendChatMessage();
-    }
+    this._autoFixInFlight = true;
+    this.sendChatMessage({
+      isAutoFix: true,
+      autoFixAttempt: Number(opts.attemptNumber || 0),
+      customUserMessage: parts.join('\n'),
+    });
   }
 
-  // ── Lovable-Style Minimal Activity Pill & Slide-Over Side Screen ──
+  // ── Phase 3: Unboxed Live Turn Body, Top-Bar Status Island & Docked Right-Stage Inspector ──
+
+  _ensureNormalizedTurnFromLegacy(turn) {
+    if (!turn) return null;
+    const tid = turn.turnId || turn.id;
+    let norm = tid ? this.chatTurnStore.getTurn(tid) : null;
+    if (norm) return norm;
+    if (!tid) return null;
+    const startedAt = Number(turn.startedAt) || Date.now();
+    norm = this.v1StreamAdapter.beginTurn({
+      turnId: tid,
+      projectId: this.activeProjectId || 'default',
+      legacyMode: turn.mode || 'BUILD',
+      model: {
+        id: turn.observabilityReport?.model?.modelId || this.provider?.model || 'unconfigured',
+        provider: turn.observabilityReport?.model?.providerId || this.provider?.type || '',
+      },
+      prompt: turn.prompt || '',
+      startedAt,
+    });
+    if (turn.reasoning) {
+      this.v1StreamAdapter.ingestChunk(tid, {
+        fullText: '',
+        explicitReasoning: turn.reasoning,
+        now: startedAt + Math.round((Number(turn.elapsedSec) || 0) * 1000),
+      });
+    }
+    for (const st of turn.steps || []) {
+      const label = st.codeLabel ? `${st.label} ${st.codeLabel}` : st.label;
+      this.v1StreamAdapter.recordStep(tid, {
+        id: st.key || undefined,
+        label,
+        kind: 'write',
+        status: st.status === 'active' ? 'running' : st.status === 'error' ? 'failed' : 'done',
+      });
+    }
+    if (Array.isArray(turn.subAgents) && turn.subAgents.length) {
+      this.v1StreamAdapter.recordSubAgentPlan(tid, turn.subAgents, {
+        mode: turn.subAgentMode || `Parallel · ${turn.subAgents.length} lanes`,
+        ts: startedAt,
+      });
+    }
+    if (Array.isArray(turn.webSources) && turn.webSources.length) {
+      this.v1StreamAdapter.recordWebSources(tid, turn.webSources, turn.webEngine || 'Web', startedAt);
+    }
+    const endTs = startedAt + Math.round((Number(turn.elapsedSec) || 0) * 1000);
+    if (turn.status === 'done') {
+      this.v1StreamAdapter.completeTurn(tid, {
+        fileDiffs: turn.files || [],
+        checkpoint: turn.checkpointId ? { id: turn.checkpointId, label: 'Checkpoint saved' } : null,
+        now: endTs,
+      });
+    } else if (turn.status === 'stopped') {
+      this.v1StreamAdapter.stopTurn(tid, { now: endTs });
+    } else if (turn.status === 'error') {
+      this.v1StreamAdapter.failTurn(tid, turn.errorMessage || turn.abortMessage || 'Build error', { now: endTs });
+    }
+    return this.chatTurnStore.getTurn(tid);
+  }
+
+  _updateTopbarStatusIsland(turnId = null) {
+    const tid = turnId || this._activeNormalizedTurnId || this._openActivityTurnId;
+    const turn = tid ? this.chatTurnStore.getTurn(tid) : null;
+    if (this._editorShellState) {
+      this._editorShellState.activeTurn = turn
+        ? {
+            id: turn.id,
+            status: turn.status || 'running',
+            label: turn.statusLabel || turn.status || 'Working',
+          }
+        : null;
+      this._syncEditorShell();
+      return;
+    }
+    const island = document.getElementById('wsStatusIsland');
+    if (!island) return;
+    if (!turn) {
+      island.classList.add('hidden');
+      island.innerHTML = '';
+      return;
+    }
+    island.innerHTML = renderTopbarStatusIslandHtml(turn);
+    island.dataset.turnId = turn.id;
+    island.dataset.status = turn.status;
+    island.classList.remove('hidden');
+  }
 
   _renderLovableCardHtml(turn) {
-    const summary = buildActivitySummary(turn);
-    const isRunning = turn.status === 'running';
-    const isError = turn.status === 'error';
-    const encoded = serializeTurnActivity(turn);
-    const stepsTotal = Math.max(1, (turn.steps || []).length);
-    const stepsDone = (turn.steps || []).filter((st) => st.status === 'done').length;
-    const filesWritten = Array.isArray(turn.files) ? turn.files.length : 0;
-    const progressPct = isRunning
-      ? Math.min(94, Math.max(14, Math.round(((stepsDone + Math.min(filesWritten, 4) * 0.5) / (stepsTotal + 2)) * 100)))
-      : 100;
-    const ringRadius = 7.5;
-    const ringCirc = Number((2 * Math.PI * ringRadius).toFixed(2));
-    const ringOffset = Number((ringCirc * (1 - progressPct / 100)).toFixed(2));
+    const normTurn = this._ensureNormalizedTurnFromLegacy(turn);
+    if (normTurn) {
+      return renderLiveTurnInlineBody(normTurn, {
+        uiState: this._chatUiState,
+        reasoningStore: this.chatTurnStore.reasoningStore,
+      });
+    }
+    return '';
+  }
 
-    const statusIcon = isRunning
-      ? `<span class="lovable-status-ring" aria-hidden="true">
-           <svg viewBox="0 0 20 20" width="20" height="20">
-             <circle class="lovable-ring-track" cx="10" cy="10" r="${ringRadius}" fill="none" stroke-width="2"></circle>
-             <circle class="lovable-ring-arc" cx="10" cy="10" r="${ringRadius}" fill="none" stroke-width="2" stroke-dasharray="${ringCirc}" stroke-dashoffset="${ringOffset}"></circle>
-           </svg>
-         </span>`
-      : isError
-        ? `<span class="lovable-status-icon is-error" aria-hidden="true"><i data-lucide="alert-circle"></i></span>`
-        : `<span class="lovable-status-icon is-done" aria-hidden="true"><i data-lucide="check"></i></span>`;
+  _mountTurnActivityInBubble(bubbleEl, normTurn, { proseHtml = '' } = {}) {
+    if (!bubbleEl || !normTurn) return;
+    const headerEl = bubbleEl.querySelector('.wf-assistant-head');
+    if (headerEl) {
+      headerEl.outerHTML = renderTurnHeaderFromModel(normTurn);
+    }
+    const content = bubbleEl.querySelector('.message-content');
+    if (!content) return;
 
-    const filesFooter = !isRunning && Array.isArray(turn.files) && turn.files.length
-      ? `<div class="lovable-quick-footer">
-          <div class="lovable-quick-files">
-            ${turn.files.slice(0, 3).map((d) => `
-              <button type="button" class="lovable-file-link" data-file-path="${escapeHtml(d.path)}" data-turn-action="open" title="Open ${escapeHtml(d.path)}">
-                <i data-lucide="file-code-2"></i>
-                <span class="truncate">${escapeHtml(d.path.split('/').pop())}</span>
-              </button>`).join('')}
-            ${turn.files.length > 3 ? `<button type="button" class="lovable-more-files" data-open-activity-turn="${escapeHtml(turn.turnId)}" data-activity-json="${escapeHtml(encoded)}">+${turn.files.length - 3} more</button>` : ''}
-          </div>
-          ${turn.hasBeforeFiles && turn.checkpointId
-            ? `<button type="button" class="turn-file-btn turn-revert-btn" data-turn-action="revert-before-cp" data-cp-id="${escapeHtml(turn.checkpointId)}" title="${escapeHtml(turn.revertLabel || 'Revert')}">
-                 <i data-lucide="rotate-ccw"></i> Revert
-               </button>`
-            : ''}
-        </div>`
-      : '';
+    const shell = window.WebForgeEditorShell;
+    if (shell && typeof shell.mountTurnActivity === 'function') {
+      let activityHost = content.querySelector(':scope > .wf-turn-activity-host');
+      let bodyHost = content.querySelector(':scope > .wf-turn-body-host');
+      if (!activityHost || !bodyHost) {
+        content.innerHTML = '';
+        activityHost = document.createElement('div');
+        activityHost.className = 'wf-turn-activity-host wf-kokonut-root';
+        activityHost.dataset.turnActivityId = normTurn.id;
+        bodyHost = document.createElement('div');
+        bodyHost.className = 'wf-turn-body-host';
+        content.appendChild(activityHost);
+        content.appendChild(bodyHost);
+      }
 
-    return `
-      <div class="lovable-activity-card kokonut-island status-${escapeHtml(turn.status || 'running')}" data-turn-id="${escapeHtml(turn.turnId)}">
-        <button type="button" class="lovable-activity-trigger" data-open-activity-turn="${escapeHtml(turn.turnId)}" data-activity-json="${escapeHtml(encoded)}" aria-label="${escapeHtml(summary.headline)} — click to open activity side panel">
-          ${statusIcon}
-          <span class="lovable-activity-copy">
-            <span class="lovable-activity-headline ${isRunning ? 'kokonut-shimmer' : ''}">${escapeHtml(summary.headline)}</span>
-            <span class="lovable-activity-sub tabular-nums">${escapeHtml(summary.subtitle)}</span>
-          </span>
-          ${isRunning ? `<span class="lovable-island-pct tabular-nums">${progressPct}%</span>` : ''}
-          <span class="lovable-activity-chevron" aria-hidden="true"><i data-lucide="chevron-right"></i></span>
-        </button>
-        ${filesFooter}
-      </div>`;
+      const latestAttempt = normTurn.attempts?.[normTurn.attempts.length - 1] || null;
+      const thinkingEv = (latestAttempt?.events || []).find((e) => e.type === 'thinking') || null;
+      const reasoningPreview =
+        thinkingEv?.rawRef && this.chatTurnStore?.reasoningStore
+          ? this.chatTurnStore.reasoningStore.getSlice(thinkingEv.rawRef, {
+              startLine: 0,
+              lineCount: 24,
+              query: '',
+            })
+          : null;
+      const providerMeta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+
+      shell.mountTurnActivity(activityHost, normTurn.id, {
+        turn: normTurn,
+        providerMeta,
+        reasoningPreview,
+        onOpenInspector: (tid) => this.openActivityDrawer(tid),
+        onConnectProvider: async (tid, isLocal) => {
+          if (isLocal && typeof this.provider?.testConnection === 'function') {
+            const res = await this.provider.testConnection();
+            if (res?.ok) {
+              this._populateModelSelect();
+              this._updateConnectionStatus();
+              this._updateHomeStatusStrip();
+              this._syncComposerConnectCard();
+              this.showPromiseToast({
+                message: `Connected to ${providerMeta.providerName} — resuming…`,
+                tone: 'success',
+              });
+              this.retryTurnInPlace(tid);
+              return;
+            }
+            this._pendingConnectResumeTurnId = tid;
+            this.openSettingsModal(null, 'models');
+            throw new Error(res?.error || `Could not reach ${providerMeta.providerName}.`);
+          }
+          this._pendingConnectResumeTurnId = tid;
+          this.openSettingsModal(null, 'models');
+        },
+        onEnableSimulation: async (tid) => {
+          const targetId = this.provider?.preset?.isLocal
+            ? String(this.provider?.type || 'strata')
+            : 'strata';
+          await this.provider?.enableSimulationMode?.(targetId);
+          this._populateModelSelect();
+          this._updateConnectionStatus();
+          this._updateHomeStatusStrip();
+          this._syncComposerConnectCard();
+          this._updateContextBudgetMeter();
+          this.showPromiseToast({
+            message: 'Local LLM Simulation Key active (wf-sim-local)',
+            tone: 'success',
+          });
+          this.retryTurnInPlace(tid);
+        },
+        onSkipConnect: () => {
+          // Handled inside verbatim Kokonut AIConnect skipped state
+        },
+      });
+
+      bodyHost.innerHTML = renderLiveTurnInlineBody(normTurn, {
+        uiState: this._chatUiState,
+        reasoningStore: this.chatTurnStore.reasoningStore,
+        proseHtml,
+        skipKokonutActivity: true,
+      });
+    } else {
+      content.innerHTML = renderLiveTurnInlineBody(normTurn, {
+        uiState: this._chatUiState,
+        reasoningStore: this.chatTurnStore.reasoningStore,
+        proseHtml,
+      });
+    }
+
+    this._bindChatMessageActions(bubbleEl);
+    this._safeCreateIcons(bubbleEl);
+  }
+
+  _rerenderInlineTurn(turnId) {
+    const bubbleId = this._turnBubbleMap.get(turnId);
+    const turn = this.chatTurnStore.getTurn(turnId);
+    if (!bubbleId || !turn) return;
+    const bubbleEl = document.getElementById(bubbleId);
+    if (!bubbleEl) return;
+    this._mountTurnActivityInBubble(bubbleEl, turn);
   }
 
   _syncLovableTurnBubble(bubbleId, turn) {
+    const tid = turn?.turnId || turn?.id;
+    const normTurn = this._ensureNormalizedTurnFromLegacy(turn);
     if (bubbleId) {
       const bubbleEl = document.getElementById(bubbleId);
-      const content = bubbleEl?.querySelector('.message-content');
-      if (content) {
-        content.innerHTML = this._renderLovableCardHtml(turn);
-        this._bindChatMessageActions(bubbleEl);
-        this._safeCreateIcons(bubbleEl);
+      if (bubbleEl && normTurn) {
+        this._mountTurnActivityInBubble(bubbleEl, normTurn);
+      } else {
+        const content = bubbleEl?.querySelector('.message-content');
+        if (content) {
+          content.innerHTML = this._renderLovableCardHtml(turn);
+          this._bindChatMessageActions(bubbleEl);
+          this._safeCreateIcons(bubbleEl);
+        }
       }
+      this._chatScrollCtrl?.scrollToBottom({ force: false, smooth: false });
     }
-    if (this._openActivityTurnId === turn.turnId) {
+    if (tid) this._updateTopbarStatusIsland(tid);
+    if (this.stageView === 'inspector' && (!this._openActivityTurnId || this._openActivityTurnId === tid)) {
+      this._openActivityTurnId = tid || this._openActivityTurnId;
       this._renderActivityDrawer(turn);
     }
   }
 
   openActivityDrawer(turnId, fallbackEncoded = '') {
-    let turn = this._activityTurns.get(turnId);
-    if (!turn && fallbackEncoded) {
-      turn = hydrateTurnActivity(fallbackEncoded);
-      if (turn) this._activityTurns.set(turnId, turn);
+    let legacyTurn = turnId ? this._activityTurns.get(turnId) : null;
+    if (!legacyTurn && fallbackEncoded) {
+      legacyTurn = hydrateTurnActivity(fallbackEncoded);
+      if (legacyTurn && turnId) this._activityTurns.set(turnId, legacyTurn);
     }
-    if (!turn) return;
+    if (legacyTurn) {
+      this._ensureNormalizedTurnFromLegacy(legacyTurn);
+    }
+    const resolvedId =
+      (turnId && this.chatTurnStore.getTurn(turnId) ? turnId : null) ||
+      this._activeNormalizedTurnId ||
+      this.chatTurnStore.turns[this.chatTurnStore.turns.length - 1]?.id ||
+      turnId ||
+      null;
 
-    this._openActivityTurnId = turnId;
-    // On mobile workspace view, switch to stage pane so the side screen is immediately visible
+    this._openActivityTurnId = resolvedId;
+    // On mobile workspace view, switch to stage pane so the docked Inspector tab is immediately visible
     if (window.innerWidth <= 900) {
       this.mobilePane = 'stage';
       this._updateMobilePaneUI();
     }
-    const drawer = document.getElementById('agentActivityDrawer');
-    if (drawer) {
-      drawer.classList.remove('hidden');
-      requestAnimationFrame(() => drawer.classList.add('is-open'));
-    }
-    this._renderActivityDrawer(turn);
+    // Docked right-stage Inspector tab — never overlays the live preview
+    this.switchWorkspaceView('inspector');
   }
 
   closeActivityDrawer() {
-    this._openActivityTurnId = null;
-    const drawer = document.getElementById('agentActivityDrawer');
-    if (!drawer) return;
-    drawer.classList.remove('is-open');
-    setTimeout(() => {
-      if (!this._openActivityTurnId) drawer.classList.add('hidden');
-    }, 200);
+    if (this.stageView === 'inspector') {
+      this.switchWorkspaceView('preview');
+    }
   }
 
-  _renderActivityDrawer(turn) {
-    const titleEl = document.getElementById('activityDrawerTitle');
-    const metaEl = document.getElementById('activityDrawerMeta');
-    const iconEl = document.getElementById('activityDrawerStatusIcon');
-    const bodyEl = document.getElementById('activityDrawerBody');
-    if (!bodyEl || !turn) return;
-
-    const isRunning = turn.status === 'running';
-    if (titleEl) {
-      titleEl.textContent = turn.headline || 'Agent Activity';
-      titleEl.classList.toggle('kokonut-shimmer', isRunning);
+  async _getV2StorageAdapter() {
+    if (!this._v2StoragePromise) {
+      this._v2StoragePromise = createStorageAdapter({ preferDisk: true }).catch(() =>
+        createStorageAdapter({ preferDisk: false })
+      );
     }
-    if (metaEl) {
-      const metaParts = [turn.mode || 'BUILD'];
-      if (turn.elapsedSec && Number(turn.elapsedSec) > 0) metaParts.push(`${turn.elapsedSec}s`);
-      if (turn.tokens > 0) metaParts.push(`${turn.tokens.toLocaleString()} tok`);
-      metaParts.push(isRunning ? 'Live' : turn.status === 'done' ? 'Completed' : 'Stopped');
-      metaEl.textContent = metaParts.join(' · ');
-    }
-    if (iconEl) {
-      iconEl.className = `activity-drawer-spinner status-${turn.status || 'running'}`;
-      iconEl.innerHTML = isRunning
-        ? ''
-        : `<i data-lucide="${turn.status === 'error' ? 'alert-circle' : 'check'}"></i>`;
-    }
-
-    const stepsHtml = (turn.steps || []).map((st) => `
-      <div class="activity-step-row status-${escapeHtml(st.status || 'done')}">
-        <span class="activity-step-marker">
-          ${st.status === 'active'
-            ? '<span class="gen-step-dot"></span>'
-            : st.status === 'error'
-              ? '<i data-lucide="alert-circle"></i>'
-              : '<i data-lucide="check"></i>'}
-        </span>
-        <span class="activity-step-text">
-          ${escapeHtml(st.label)}${st.codeLabel ? ` <code>${escapeHtml(st.codeLabel)}</code>` : ''}
-        </span>
-      </div>`).join('');
-
-    const subAgentsHtml = Array.isArray(turn.subAgents) && turn.subAgents.length
-      ? `<section class="activity-section">
-          <div class="activity-section-head">
-            <span>Agent Lanes</span>
-            <span class="tabular-nums">${escapeHtml(turn.subAgentMode || 'Active')}</span>
-          </div>
-          <div class="subagents-grid">
-            ${turn.subAgents.map((sa) => `
-              <div class="subagent-card status-${escapeHtml(sa.status || 'running')}">
-                <div class="subagent-card-left">
-                  <span class="gen-step-dot"></span>
-                  <span class="subagent-card-role">${escapeHtml(sa.role)}</span>
-                  <span class="subagent-card-file truncate">${escapeHtml(sa.targetFiles || '')}</span>
-                </div>
-                <span class="subagent-card-meta tabular-nums">${escapeHtml(sa.meta || '')}</span>
-              </div>`).join('')}
-          </div>
-          ${turn.subAgentFallback ? `<div class="subagent-fallback-banner">${escapeHtml(turn.subAgentFallback)}</div>` : ''}
-        </section>`
-      : '';
-
-    const webHtml = Array.isArray(turn.webSources) && turn.webSources.length
-      ? `<section class="activity-section">
-          <div class="activity-section-head">
-            <span>Web Grounding</span>
-            <span class="tabular-nums">${turn.webSources.length} sources · ${escapeHtml(turn.webEngine || 'Web')}</span>
-          </div>
-          <div class="web-search-list">
-            ${turn.webSources.map((r) => `
-              <div class="web-search-result-item">
-                <a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.title)}</a>
-                ${r.snippet ? `<small>${escapeHtml(r.snippet.slice(0, 160))}</small>` : ''}
-              </div>`).join('')}
-          </div>
-        </section>`
-      : '';
-
-    const reasoningHtml = turn.reasoning
-      ? `<section class="activity-section">
-          <details class="thinking-accordion" open>
-            <summary>
-              <i data-lucide="brain"></i>
-              <span>${turn.isThinking ? 'Thinking live…' : 'Reasoning Trace'}</span>
-              <span class="thinking-meta tabular-nums">${turn.reasoning.length.toLocaleString()} chars</span>
-            </summary>
-            <pre class="thinking-body">${escapeHtml(turn.reasoning)}</pre>
-          </details>
-        </section>`
-      : '';
-
-    const filesHtml = Array.isArray(turn.files) && turn.files.length
-      ? `<section class="activity-section">
-          <div class="activity-section-head">
-            <span>Modified Files</span>
-            <span class="tabular-nums">${turn.files.length} file${turn.files.length === 1 ? '' : 's'}</span>
-          </div>
-          <div class="turn-files-list">
-            ${turn.files.map((d) => `
-              <div class="turn-file-row" data-file-path="${escapeHtml(d.path)}">
-                <span class="turn-file-name truncate">${escapeHtml(d.path)}</span>
-                <span class="turn-file-stats tabular-nums">
-                  ${d.added ? `<span class="diff-stat-add">+${d.added}</span>` : ''}
-                  ${d.removed ? `<span class="diff-stat-del">-${d.removed}</span>` : ''}
-                </span>
-                <button type="button" class="turn-file-btn" data-turn-action="open">Open</button>
-                <button type="button" class="turn-file-btn" data-turn-action="diff" data-cp-id="${escapeHtml(turn.checkpointId || 'latest')}">Diff</button>
-              </div>`).join('')}
-          </div>
-          ${turn.checkpointId
-            ? `<div class="turn-cp-bar">
-                <span>Checkpoint saved</span>
-                <div class="turn-cp-actions">
-                  ${turn.hasBeforeFiles ? `<button type="button" class="turn-file-btn turn-revert-btn" data-turn-action="revert-before-cp" data-cp-id="${escapeHtml(turn.checkpointId)}"><i data-lucide="rotate-ccw"></i> ${escapeHtml(turn.revertLabel || 'Revert')}</button>` : ''}
-                  <button type="button" class="turn-file-btn" data-turn-action="restore-cp" data-cp-id="${escapeHtml(turn.checkpointId)}">Restore</button>
-                </div>
-              </div>`
-            : ''}
-        </section>`
-      : '';
-
-    bodyEl.innerHTML = `
-      ${turn.prompt ? `<div class="activity-prompt-quote">${escapeHtml(turn.prompt)}</div>` : ''}
-      <section class="activity-section">
-        <div class="activity-section-head">
-          <span>Execution Steps</span>
-          <span class="tabular-nums">${(turn.steps || []).length}</span>
-        </div>
-        <div class="activity-steps-list">${stepsHtml}</div>
-      </section>
-      ${subAgentsHtml}
-      ${webHtml}
-      ${reasoningHtml}
-      ${filesHtml}
-    `;
-
-    this._bindChatMessageActions(bodyEl);
-    this._safeCreateIcons(document.getElementById('agentActivityDrawer'));
+    return this._v2StoragePromise;
   }
 
-  _bindChatMessageActions(root) {
+  _getV2StackProfile() {
+    if (!this._v2StackProfile) {
+      this._v2StackProfile = createReactSandboxProfile({
+        compilerMode: 'auto',
+        getIframe: () => document.querySelector('#previewFrameWrap iframe') || document.getElementById('previewIframe') || null,
+      });
+    }
+    return this._v2StackProfile;
+  }
+
+  async _copyTurnDiagnostics(turnId) {
+    const tid = turnId || this._openActivityTurnId || this._activeNormalizedTurnId;
+    const turn = this._activityTurns.get(tid);
+    const normTurn = this.chatTurnStore.getTurn(tid);
+    if (!turn && !normTurn) {
+      this.showToast('No turn diagnostics available', true);
+      return '';
+    }
+    let text = '';
+    if (turn) {
+      const report = turn.observabilityReport || buildTurnObservabilityReport({
+        turnId: turn.id || turn.turnId || tid || '',
+        projectId: this.activeProjectId || '',
+        stackId: turn.stackId || 'react-sandbox',
+        status: turn.status === 'done' ? 'green' : (turn.status || 'aborted'),
+        prompt: turn.prompt || '',
+        totalMs: Math.round(Number(turn.elapsedSec || 0) * 1000),
+        modelMeta: {
+          providerId: this.provider?.type || '',
+          modelId: this.provider?.model || '',
+          reliabilityTier: typeof this.provider?.getEffectiveReliabilityTier === 'function'
+            ? this.provider.getEffectiveReliabilityTier()
+            : 'low',
+          thinkingLevel: this.provider?.thinkingBudget || 'auto',
+          disableThinking: Boolean(this.provider?.disableThinking),
+          contextBudgetLabel: typeof this.provider?.getEffectiveContextBudget === 'function'
+            ? this.provider.getEffectiveContextBudget().label
+            : 'Auto',
+        },
+        abortCause: turn.abortCause || (turn.status === 'error' ? 'internal_error' : null),
+        abortMessage: turn.abortMessage || '',
+        diagnostics: turn.diagnostics || [],
+      });
+      text = turn.copyDiagnosticsText || formatCopyDiagnosticsText(report);
+    } else if (normTurn) {
+      text = this.chatTurnStore.formatTurnDiagnostics(normTurn);
+    }
+    try {
+      window.__wfLastCopiedDiagnostics = text;
+    } catch {}
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      this.showPromiseToast({ message: 'Diagnostics copied (stack noise stripped)', tone: 'success' });
+    } catch {
+      this.showPromiseToast({ message: 'Diagnostics prepared for copy', tone: 'info' });
+    }
+    return text;
+  }
+
+  async _restoreLastGreenV2Checkpoint() {
+    const projectId = this.activeProjectId;
+    if (!projectId) return false;
+    try {
+      const adapter = await this._getV2StorageAdapter();
+      const latest = await adapter.getLatestGreenCheckpoint(projectId);
+      if (!latest?.files || !Object.keys(latest.files).length) {
+        this.showToast('No saved v2 green checkpoint for this project yet', true);
+        return false;
+      }
+      this.VFS = { ...latest.files };
+      this._saveVFS();
+      this._renderFileTree();
+      this._ensureValidActiveFile();
+      try {
+        await this._getV2StackProfile().preview.start(this.VFS);
+      } catch {
+        this.preview?.update?.(this.VFS);
+      }
+      this.showToast(`Restored green checkpoint ${latest.id}`);
+      return true;
+    } catch (err) {
+      this.showToast(err?.message || 'Could not restore green checkpoint', true);
+      return false;
+    }
+  }
+
+  async _runPipelineV2Turn(finalMsg, { turnId, vfsBeforeTurn } = {}) {
+    const projectId = this.activeProjectId || 'default-project';
+    const profile = this._getV2StackProfile();
+    const adapter = await this._getV2StorageAdapter();
+    const tier = typeof this.provider?.getEffectiveReliabilityTier === 'function'
+      ? this.provider.getEffectiveReliabilityTier()
+      : 'low';
+    const ctxBudget = typeof this.provider?.getEffectiveContextBudget === 'function'
+      ? this.provider.getEffectiveContextBudget()
+      : { label: 'Auto' };
+
+    const activityTurn = {
+      id: turnId,
+      mode: 'PIPELINE V2',
+      stackId: profile.id,
+      status: 'running',
+      headline: 'Running Pipeline v2…',
+      prompt: finalMsg,
+      elapsedSec: '0.0',
+      tokens: 0,
+      steps: [],
+      files: [],
+      observabilityReport: null,
+      copyDiagnosticsText: '',
+    };
+    this._activityTurns.set(turnId, activityTurn);
+
+    const startedAt = Date.now();
+    this.isGenerating = true;
+    this._updateGeneratingUI?.(true);
+    this._lastV2Prompt = finalMsg;
+    this.openActivityDrawer(turnId);
+
+    try {
+      const hasLiveProvider = Boolean(this.provider?.model && (this.provider?.apiKey || this.provider?.preset?.isLocal));
+      const res = await executeV2Turn({
+        projectId,
+        turnId,
+        prompt: finalMsg,
+        stackProfile: profile,
+        catalog: DEFAULT_REACT_SLOT_CATALOG,
+        storageAdapter: adapter,
+        modelTier: tier,
+        thinkingLevel: this.provider?.thinkingBudget || 'auto',
+        disableThinking: Boolean(this.provider?.disableThinking),
+        contextBudgetLabel: ctxBudget.label,
+        modelMeta: {
+          providerId: this.provider?.type || '',
+          modelId: this.provider?.model || 'deterministic-local',
+          temperature: this.provider?.temperature ?? 0.7,
+          maxTokens: this.provider?.maxTokens ?? 16384,
+        },
+        fallbackFiles: vfsBeforeTurn || this.VFS,
+        callModel: hasLiveProvider
+          ? async ({ prompt: stagePrompt, signal }) => {
+              let fullText = '';
+              let reasoning = '';
+              await this.provider.streamChat(
+                [{ role: 'user', content: stagePrompt }],
+                (chunk) => { fullText += chunk; },
+                {
+                  signal,
+                  onReasoning: (rChunk) => { reasoning += rChunk; },
+                }
+              );
+              return { text: fullText, reasoning };
+            }
+          : null,
+        runPreviewVerify: async ({ files, compiled }) => {
+          await profile.preview.start(files, { compiled, title: finalMsg.slice(0, 48) });
+          await new Promise((r) => setTimeout(r, 120));
+          return profile.preview.collectQaSnapshot({ timeoutMs: 2500, measureMobile375: true });
+        },
+        onStageEvent: ({ type, stage, payload }) => {
+          if (type === 'stage/start' && stage) {
+            activityTurn.headline = `Stage: ${stage}`;
+            activityTurn.steps.push({ label: `Stage ${stage}`, status: 'active' });
+          } else if (type === 'stage/end' && stage) {
+            const last = activityTurn.steps[activityTurn.steps.length - 1];
+            if (last) {
+              last.status = 'done';
+              last.codeLabel = `${payload?.elapsedMs ?? 0}ms`;
+            }
+          }
+          activityTurn.elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+          if (this._openActivityTurnId === turnId) this._renderActivityDrawer(activityTurn);
+        },
+      });
+
+      activityTurn.elapsedSec = (res.report.totalMs / 1000).toFixed(1);
+      activityTurn.observabilityReport = res.report;
+      activityTurn.copyDiagnosticsText = res.copyDiagnosticsText;
+      activityTurn.diagnostics = res.report.diagnostics || [];
+      activityTurn.abortCause = res.report.abort?.cause || null;
+      activityTurn.abortMessage = res.report.abort?.message || '';
+      activityTurn.v2CheckpointId = res.checkpoint?.id || res.report.checkpoint?.baseCheckpointId || null;
+
+      if (res.ok) {
+        activityTurn.status = 'done';
+        activityTurn.headline = 'Green build committed';
+        const vfsBeforeV2 = JSON.parse(JSON.stringify(this.VFS || {}));
+        this.VFS = { ...res.files };
+        this._saveVFS();
+        this._renderFileTree();
+        this._ensureValidActiveFile();
+        const v2Diffs = computeFileSetDiff(vfsBeforeV2, this.VFS);
+        const v2Cp = createCheckpoint({
+          projectId: this.activeProjectId,
+          label: finalMsg.slice(0, 48),
+          prompt: finalMsg,
+          files: this.VFS,
+          prevFiles: vfsBeforeV2,
+          type: 'auto',
+        });
+        this._renderCheckpointsBadge();
+        const providerMeta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+        this.v1StreamAdapter.beginTurn({
+          turnId,
+          projectId: this.activeProjectId || 'default',
+          legacyMode: 'BUILD',
+          model: { id: providerMeta.modelId || 'deterministic-local', provider: providerMeta.providerName || '' },
+          prompt: finalMsg,
+          startedAt,
+        });
+        this.v1StreamAdapter.completeTurn(turnId, {
+          fileDiffs: v2Diffs,
+          checkpoint: v2Cp?.id ? { id: v2Cp.id, label: 'Checkpoint saved' } : null,
+          now: Date.now(),
+        });
+        const normTurn = this.chatTurnStore.getTurn(turnId);
+        const bubbleId = this._addMessageBubble(
+          'ai',
+          '',
+          { mode: 'BUILD', model: providerMeta.modelId || 'deterministic-local' }
+        );
+        if (bubbleId) {
+          this._turnBubbleMap.set(turnId, bubbleId);
+          const bubbleEl = document.getElementById(bubbleId);
+          if (bubbleEl && normTurn) {
+            this._mountTurnActivityInBubble(bubbleEl, normTurn, {
+              proseHtml: `<p>${escapeHtml(res.report.qa?.passed ? 'All quality gates passed.' : 'Compile gate passed.')}</p>`,
+            });
+          }
+        }
+      } else {
+        activityTurn.status = 'error';
+        activityTurn.headline = `Build rolled back (${res.report.abort?.cause || 'gate_failed'})`;
+        this._setRetryAvailable(true);
+        const providerMeta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+        this.v1StreamAdapter.beginTurn({
+          turnId,
+          projectId: this.activeProjectId || 'default',
+          legacyMode: 'BUILD',
+          model: { id: providerMeta.modelId || 'deterministic-local', provider: providerMeta.providerName || '' },
+          prompt: finalMsg,
+          startedAt,
+        });
+        this.v1StreamAdapter.failTurn(
+          turnId,
+          { code: res.report.abort?.cause || ERROR_CODES.COMPILE_GATE_FAILED, message: res.report.abort?.message || 'Pre-commit gate failed.' },
+          {
+            context: {
+              providerName: providerMeta.providerName,
+              modelId: providerMeta.modelId || 'deterministic-local',
+              diagnostics: res.report.diagnostics || [],
+            },
+          }
+        );
+        const bubbleId = this._addMessageBubble(
+          'ai',
+          '',
+          { mode: 'BUILD', model: providerMeta.modelId || 'deterministic-local' }
+        );
+        if (bubbleId) {
+          this._turnBubbleMap.set(turnId, bubbleId);
+          this._syncLovableTurnBubble(bubbleId, activityTurn);
+        }
+      }
+      this._bindChatMessageActions(document.getElementById('chatMessages'));
+      if (this._openActivityTurnId === turnId) this._renderActivityDrawer(activityTurn);
+      this._saveChatHistory();
+    } catch (err) {
+      activityTurn.status = 'error';
+      activityTurn.headline = 'Pipeline v2 error';
+      activityTurn.abortCause = err?.cause || 'internal_error';
+      activityTurn.abortMessage = err?.message || String(err);
+      this._setRetryAvailable(true);
+      if (this._openActivityTurnId === turnId) this._renderActivityDrawer(activityTurn);
+      this.showPromiseToast({ message: err?.message || 'Build could not complete', tone: 'error' });
+    } finally {
+      this.isGenerating = false;
+      this._updateGeneratingUI?.(false);
+    }
+  }
+
+  _renderActivityDrawer(turn = null) {
+    const container = document.getElementById('viewport-inspector');
+    if (!container) return;
+
+    const tid =
+      turn?.turnId ||
+      turn?.id ||
+      this._openActivityTurnId ||
+      this._activeNormalizedTurnId ||
+      this.chatTurnStore.turns[this.chatTurnStore.turns.length - 1]?.id ||
+      null;
+
+    const legacyTurn = turn || (tid ? this._activityTurns.get(tid) : null);
+    if (legacyTurn) this._ensureNormalizedTurnFromLegacy(legacyTurn);
+    const normTurn = tid ? this.chatTurnStore.getTurn(tid) : null;
+    if (normTurn) this._openActivityTurnId = normTurn.id;
+
+    const diagnosticsText = normTurn
+      ? (legacyTurn?.copyDiagnosticsText || this.chatTurnStore.formatTurnDiagnostics(normTurn))
+      : '';
+
+    const activeProj = this._getActiveProject();
+    const hasProjectBrief = Boolean(activeProj?.customInstructions && activeProj.customInstructions.trim().length > 40);
+    const branches = this._branchState ? listConversationBranches(this._branchState) : [];
+
+    window.WebForgeEditorShell?.unmountLookSelect?.('inspector-turn');
+    window.WebForgeEditorShell?.unmountLookSelect?.('inspector-memory-category');
+
+    container.innerHTML = renderDockedInspector(normTurn, {
+      turns: this.chatTurnStore.turns,
+      reasoningStore: this.chatTurnStore.reasoningStore,
+      uiState: this._chatUiState,
+      diagnosticsText,
+      legacyTurn,
+      memoryItems: this._projectMemory,
+      memoryEditingId: this._memoryEditingId,
+      memorySelectedCategory: this._memorySelectedCategory,
+      hasProjectBrief,
+      branches,
+    });
+
+    container.querySelector('[data-inspector-action="back-preview"]')?.addEventListener('click', () => {
+      this.switchWorkspaceView('preview');
+    });
+
+    const turnSelectHost = container.querySelector('[data-inspector-select-host="turn"]');
+    if (turnSelectHost && normTurn && Array.isArray(this.chatTurnStore.turns) && this.chatTurnStore.turns.length > 1) {
+      const turnOptions = this.chatTurnStore.turns.map((t, idx) => ({
+        value: t.id,
+        label: `Turn ${idx + 1} · ${t.mode === 'plan' ? 'Plan' : 'Build'} · ${String(t.status || 'done').replace(/^\w/, (c) => c.toUpperCase())}`,
+      }));
+      window.WebForgeEditorShell?.mountLookSelect?.('inspector-turn', turnSelectHost, {
+        ariaLabel: 'Select turn to inspect',
+        options: turnOptions,
+        value: normTurn.id,
+        align: 'right',
+        widthClass: 'w-64',
+        onChange: (nextTurnId) => {
+          this._openActivityTurnId = nextTurnId;
+          this._renderActivityDrawer();
+        },
+      });
+    }
+
+    this._bindProjectMemoryInteractions(container);
+    this._bindBranchBarInteractions(container);
+    this._bindChatMessageActions(container, { inInspector: true });
+    this._safeCreateIcons(container);
+  }
+
+  _bindChatMessageActions(root, { inInspector = false } = {}) {
     if (!root) return;
     root.querySelectorAll('[data-open-activity-turn]').forEach((btn) => {
       if (btn.dataset.bound) return;
@@ -3983,6 +5466,248 @@ export class WebForgeStudio {
         this.openActivityDrawer(btn.dataset.openActivityTurn, btn.dataset.activityJson || '');
       });
     });
+
+    // Phase 3, 4 & 6 inline & Inspector disclosure, Diff Review, checkpoint & recovery controls
+    root.querySelectorAll('[data-chat-action]').forEach((btn) => {
+      const action = btn.getAttribute('data-chat-action');
+      if (
+        ![
+          'toggle-reasoning',
+          'reasoning-page',
+          'copy-reasoning',
+          'toggle-steps',
+          'toggle-tools',
+          'toggle-diff',
+          'toggle-all-files',
+          'toggle-lanes',
+          'toggle-citation',
+          'close-citation',
+          'fork-branch',
+          'file-accept',
+          'file-reject',
+          'file-undo',
+          'files-accept-all',
+          'files-revert-all',
+          'restore-checkpoint',
+          'rate-turn',
+          'resume-stopped-turn',
+          'alert-action',
+          'connect-resume',
+          'switch-model',
+        ].includes(action)
+      ) {
+        return;
+      }
+      if (btn.dataset.wfP3Bound) return;
+      btn.dataset.wfP3Bound = '1';
+      btn.addEventListener('click', async () => {
+        const turnId = btn.getAttribute('data-turn-id') || this._openActivityTurnId || '';
+        const filePath = btn.getAttribute('data-file-path') || '';
+        if (action === 'toggle-reasoning' && turnId) {
+          const targetSet = inInspector ? this._chatUiState.inspectorReasoningOpen : this._chatUiState.expandedReasoning;
+          if (targetSet.has(turnId)) targetSet.delete(turnId);
+          else targetSet.add(turnId);
+          if (inInspector) this._renderActivityDrawer();
+          else this._rerenderInlineTurn(turnId);
+          return;
+        }
+        if (action === 'reasoning-page' && turnId) {
+          const dir = btn.getAttribute('data-dir');
+          const pageSize = inInspector ? INSPECTOR_REASONING_PAGE_SIZE : INLINE_REASONING_PAGE_SIZE;
+          const prev = this._chatUiState.reasoningPage.get(turnId) || 0;
+          const next = dir === 'next' ? prev + pageSize : Math.max(0, prev - pageSize);
+          this._chatUiState.reasoningPage.set(turnId, next);
+          if (inInspector) this._renderActivityDrawer();
+          else this._rerenderInlineTurn(turnId);
+          return;
+        }
+        if (action === 'copy-reasoning') {
+          const rawRef = btn.getAttribute('data-raw-ref') || '';
+          const entry = this.chatTurnStore.reasoningStore.get(rawRef);
+          if (entry?.text && navigator.clipboard?.writeText) {
+            try { await navigator.clipboard.writeText(entry.text); } catch {}
+          }
+          this.showPromiseToast({ message: 'Reasoning trace copied', tone: 'success' });
+          return;
+        }
+        if (action === 'toggle-steps' && turnId) {
+          if (this._chatUiState.expandedSteps.has(turnId)) this._chatUiState.expandedSteps.delete(turnId);
+          else this._chatUiState.expandedSteps.add(turnId);
+          this._rerenderInlineTurn(turnId);
+          return;
+        }
+        if (action === 'toggle-tools' && turnId) {
+          if (this._chatUiState.expandedTools.has(turnId)) this._chatUiState.expandedTools.delete(turnId);
+          else this._chatUiState.expandedTools.add(turnId);
+          this._rerenderInlineTurn(turnId);
+          return;
+        }
+        if (action === 'toggle-diff' && turnId && filePath) {
+          const key = `${turnId}:${filePath}`;
+          if (this._chatUiState.expandedDiffs.has(key)) this._chatUiState.expandedDiffs.delete(key);
+          else this._chatUiState.expandedDiffs.add(key);
+          this._rerenderInlineTurn(turnId);
+          if (this.stageView === 'inspector') this._renderActivityDrawer();
+          return;
+        }
+        if (action === 'toggle-all-files' && turnId) {
+          if (this._chatUiState.expandedAllFiles.has(turnId)) this._chatUiState.expandedAllFiles.delete(turnId);
+          else this._chatUiState.expandedAllFiles.add(turnId);
+          this._rerenderInlineTurn(turnId);
+          if (this.stageView === 'inspector') this._renderActivityDrawer();
+          return;
+        }
+        if (action === 'toggle-lanes' && turnId) {
+          if (this._chatUiState.collapsedLanes.has(turnId)) this._chatUiState.collapsedLanes.delete(turnId);
+          else this._chatUiState.collapsedLanes.add(turnId);
+          this._rerenderInlineTurn(turnId);
+          if (this.stageView === 'inspector') this._renderActivityDrawer();
+          return;
+        }
+        if (action === 'toggle-citation' && turnId) {
+          const idx = Number(btn.getAttribute('data-cite-index'));
+          const prev = this._chatUiState.activeCitations.get(turnId);
+          if (prev === idx) this._chatUiState.activeCitations.delete(turnId);
+          else if (Number.isFinite(idx)) this._chatUiState.activeCitations.set(turnId, idx);
+          this._rerenderInlineTurn(turnId);
+          if (this.stageView === 'inspector') this._renderActivityDrawer();
+          return;
+        }
+        if (action === 'close-citation' && turnId) {
+          this._chatUiState.activeCitations.delete(turnId);
+          this._rerenderInlineTurn(turnId);
+          if (this.stageView === 'inspector') this._renderActivityDrawer();
+          return;
+        }
+        if (action === 'fork-branch') {
+          const cpId = btn.getAttribute('data-cp-id') || '';
+          this.forkConversationBranchNow({ checkpointId: cpId, sourceTurnId: turnId });
+          return;
+        }
+        if ((action === 'file-accept' || action === 'file-reject' || action === 'file-undo') && turnId && filePath) {
+          const decision = action === 'file-accept' ? 'accept' : action === 'file-reject' ? 'reject' : 'undo';
+          this.handleInlineFileDecision(turnId, filePath, decision);
+          return;
+        }
+        if ((action === 'files-accept-all' || action === 'files-revert-all') && turnId) {
+          this.handleBatchFileDecision(turnId, action === 'files-revert-all' ? 'revert_all' : 'accept_all');
+          return;
+        }
+        if (action === 'restore-checkpoint') {
+          const cpId = btn.getAttribute('data-cp-id') || '';
+          if (cpId) {
+            this.restoreCheckpoint(cpId, { preferBeforeIfCurrent: true });
+          }
+          return;
+        }
+        if (action === 'rate-turn' && turnId) {
+          const rating = btn.getAttribute('data-rating');
+          const t = this.chatTurnStore.getTurn(turnId);
+          const nextRating = t?.rating === rating ? null : rating;
+          this.chatTurnStore.setTurnRating(turnId, nextRating);
+          this._rerenderInlineTurn(turnId);
+          if (nextRating) {
+            this.showPromiseToast({
+              message: nextRating === 'up' ? 'Marked helpful' : 'Feedback noted',
+              tone: 'info',
+            });
+          }
+          return;
+        }
+        if (action === 'resume-stopped-turn') {
+          this.retryTurnInPlace(turnId);
+          return;
+        }
+        if (action === 'alert-action') {
+          const alertAct = btn.getAttribute('data-alert-action') || '';
+          const normTurn = turnId ? this.chatTurnStore.getTurn(turnId) : null;
+          const activeErr = normTurn ? this.chatTurnStore.getActiveError(normTurn) : null;
+          if (alertAct === 'retry') {
+            this.retryTurnInPlace(turnId, {
+              lowerEffort: activeErr?.code === ERROR_CODES.THINKING_BUDGET_EXCEEDED,
+              compactHistory: activeErr?.code === ERROR_CODES.CONTEXT_OVERFLOW,
+            });
+          } else if (alertAct === 'connect_provider') {
+            this._pendingConnectResumeTurnId = turnId || null;
+            this.openSettingsModal(btn, 'models');
+          } else if (alertAct === 'stronger_model') {
+            this._pendingConnectResumeTurnId = turnId || null;
+            this.openSettingsModal(btn, 'models');
+          } else if (alertAct === 'restore_green') {
+            const cps = this._getProjectCheckpoints?.() || [];
+            if (this.isPipelineV2Enabled()) {
+              this._restoreLastGreenV2Checkpoint();
+            } else if (cps.length) {
+              this.restoreCheckpoint(cps[0].id);
+            } else {
+              this.showPromiseToast({ message: 'No earlier checkpoint available to restore', tone: 'info' });
+            }
+          } else if (alertAct === 'open_inspector') {
+            this.openActivityDrawer(turnId || this._openActivityTurnId);
+          } else if (alertAct === 'copy_diagnostics') {
+            this._copyTurnDiagnostics(turnId || this._openActivityTurnId);
+          }
+          return;
+        }
+        if (action === 'connect-resume') {
+          const providerMeta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+          if (providerMeta.isLocal && typeof this.provider?.testConnection === 'function') {
+            btn.disabled = true;
+            const prevLabel = btn.textContent;
+            btn.textContent = 'Checking…';
+            try {
+              const res = await this.provider.testConnection();
+              if (res?.ok) {
+                this._populateModelSelect();
+                this._updateConnectionStatus();
+                this._updateHomeStatusStrip();
+                this.showPromiseToast({ message: `Connected to ${providerMeta.providerName} — resuming…`, tone: 'success' });
+                this.retryTurnInPlace(turnId);
+                return;
+              }
+            } catch {}
+            btn.disabled = false;
+            btn.textContent = prevLabel;
+            this.showPromiseToast({ message: `Still cannot reach ${providerMeta.providerName}. Opening provider settings…`, tone: 'error' });
+          }
+          this._pendingConnectResumeTurnId = turnId || null;
+          this.openSettingsModal(btn, 'models');
+          return;
+        }
+        if (action === 'switch-model') {
+          this._pendingConnectResumeTurnId = turnId || null;
+          this.openSettingsModal(btn, 'models');
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-chat-input="reasoning-search"]').forEach((input) => {
+      if (input.dataset.wfP3Bound) return;
+      input.dataset.wfP3Bound = '1';
+      input.addEventListener('input', (e) => {
+        const turnId = input.getAttribute('data-turn-id') || this._openActivityTurnId || '';
+        const val = e.target.value;
+        const pos = e.target.selectionStart ?? val.length;
+        this._chatUiState.reasoningSearch.set(turnId, val);
+        this._chatUiState.reasoningPage.set(turnId, 0);
+        if (inInspector) {
+          this._renderActivityDrawer();
+          const nextEl = document.querySelector(`#viewport-inspector [data-chat-input="reasoning-search"][data-turn-id="${turnId}"]`);
+          if (nextEl) {
+            nextEl.focus();
+            try { nextEl.setSelectionRange(pos, pos); } catch {}
+          }
+        } else {
+          this._rerenderInlineTurn(turnId);
+          const nextEl = document.querySelector(`#chatMessages [data-chat-input="reasoning-search"][data-turn-id="${turnId}"]`);
+          if (nextEl) {
+            nextEl.focus();
+            try { nextEl.setSelectionRange(pos, pos); } catch {}
+          }
+        }
+      });
+    });
+
     root.querySelectorAll('[data-turn-action]').forEach((btn) => {
       if (btn.dataset.bound) return;
       btn.dataset.bound = '1';
@@ -3990,15 +5715,39 @@ export class WebForgeStudio {
         const action = btn.dataset.turnAction;
         const filePath = btn.dataset.filePath || btn.closest('[data-file-path]')?.dataset.filePath;
         if (action === 'open' && filePath) {
-          this.closeActivityDrawer();
           this.openFile(filePath, true);
         } else if (action === 'diff' && filePath) {
-          this.closeActivityDrawer();
           this.openFileInDiff(filePath, btn.dataset.cpId || 'latest');
         } else if (action === 'restore-cp' && btn.dataset.cpId) {
           this.restoreCheckpoint(btn.dataset.cpId);
         } else if (action === 'revert-before-cp' && btn.dataset.cpId) {
           this.revertToBeforeCheckpoint(btn.dataset.cpId);
+        } else if (action === 'copy-diagnostics') {
+          this._copyTurnDiagnostics(btn.dataset.turnId || this._openActivityTurnId);
+        } else if (action === 'copy-blind-payload') {
+          const turn = this._activityTurns.get(btn.dataset.turnId || this._openActivityTurnId);
+          const ba = turn?.blindAudit;
+          if (ba) {
+            const dump = [
+              `=== SYSTEM PROMPT (${ba.systemPromptTokens} tok) ===`,
+              ba.rawSystemPrompt || '',
+              '',
+              `=== USER PAYLOAD (${ba.userPayloadTokens} tok) ===`,
+              ba.rawUserPayload || '',
+            ].join('\n');
+            try { window.__wfLastCopiedBlindPayload = dump; } catch {}
+            try { navigator?.clipboard?.writeText?.(dump); } catch {}
+            this.showPromiseToast({ message: 'Blind-model prompt payload copied', tone: 'success' });
+          }
+        } else if (action === 'retry-turn') {
+          const turn = this._activityTurns.get(btn.dataset.turnId || this._openActivityTurnId);
+          if (turn?.prompt && this.isPipelineV2Enabled()) {
+            this.sendChatMessage({ customUserMessage: turn.prompt });
+          } else {
+            this.retryLastGeneration?.();
+          }
+        } else if (action === 'restore-v2-checkpoint') {
+          this._restoreLastGreenV2Checkpoint();
         }
       });
     });
@@ -4029,36 +5778,94 @@ export class WebForgeStudio {
     });
   }
 
+  _ensureWorkspaceChatBindings() {
+    const chatMsgs = document.getElementById('chatMessages');
+    if (!chatMsgs) return;
+    if (!this._chatScrollCtrl) {
+      this._chatScrollCtrl = attachStickyScrollController(
+        chatMsgs,
+        document.getElementById('chatJumpLatestBtn')
+      );
+    }
+    bindWorkspaceChatInteractions(chatMsgs, {
+      onUseStarter: (idx) => {
+        const starter = this._workspaceStarters?.[idx];
+        if (!starter) return;
+        const input = document.getElementById('chatInput');
+        if (starter.mode === 'plan' && !this.agentPrefs?.planMode) {
+          this.togglePlanMode?.(true);
+        } else if (starter.mode === 'build' && this.agentPrefs?.planMode) {
+          this.togglePlanMode?.(false);
+        }
+        if (input) {
+          input.value = starter.prompt || starter.label;
+          this.autoGrow(input);
+          input.focus();
+          this._updateContextBudgetMeter();
+        }
+      },
+      onCopySuccess: () => this.showToast('Code copied'),
+    });
+  }
+
   _addMessageBubble(role, contentHtml, opts = {}) {
     const container = document.getElementById('chatMessages');
     if (!container) return null;
+    this._ensureWorkspaceChatBindings();
+
+    // Dismiss empty state on first real message
+    const emptyEl = container.querySelector('[data-wf-empty-state]');
+    if (emptyEl) {
+      window.WebForgeEditorShell?.unmountChatEmptyState?.();
+      emptyEl.remove();
+    }
+
     const bubbleId = 'msg-' + Date.now() + '-' + generateId();
     const div = document.createElement('div');
-    div.className = `msg ${role}`;
     div.id = bubbleId;
 
-    const copyBtn = role === 'user' && opts.rawText
-      ? `<button type="button" class="msg-action-btn" data-copy-msg-id="${bubbleId}" title="Copy prompt"><i data-lucide="copy"></i> Copy</button>`
-      : '';
-
-    div.innerHTML = `
-      <div class="avatar"><i data-lucide="${role === 'user' ? 'user' : 'bot'}"></i></div>
-      <div class="bubble">
-        <div class="msg-head">
-          <span class="name">${role === 'user' ? 'You' : 'WebForge'}</span>
-          ${copyBtn}
-        </div>
-        <div class="message-content ${role}-content">${contentHtml}</div>
-      </div>`;
-
-    if (role === 'user' && opts.rawText) {
+    if (role === 'user' && opts.rawText !== undefined) {
+      div.className = 'msg user wf-user-turn';
+      const built = buildUserMessageHtml({
+        rawText: opts.rawText,
+        attachmentsHtml: opts.attachmentsHtml || '',
+        componentsHtml: opts.componentsHtml || '',
+        bubbleId,
+      });
+      div.innerHTML = built.html;
       try { div.dataset.prompt = encodeURIComponent(opts.rawText); } catch {}
+    } else if (role === 'ai') {
+      div.className = 'msg ai wf-unboxed-turn';
+      const headerHtml = buildAssistantTurnHeaderHtml({
+        mode: opts.mode || (this.agentPrefs?.planMode ? 'PLAN' : 'BUILD'),
+        model: opts.model || this.provider?.model || 'unconfigured',
+        elapsed: opts.elapsed || '',
+      });
+      div.innerHTML = `
+        <div class="bubble">
+          ${headerHtml}
+          <div class="message-content ai-content">${contentHtml}</div>
+        </div>`;
+    } else {
+      div.className = `msg ${role}`;
+      const copyBtn = role === 'user' && opts.rawText
+        ? `<button type="button" class="msg-action-btn" data-copy-msg-id="${bubbleId}" title="Copy prompt"><i data-lucide="copy"></i> Copy</button>`
+        : '';
+      div.innerHTML = `
+        <div class="avatar"><i data-lucide="${role === 'user' ? 'user' : 'bot'}"></i></div>
+        <div class="bubble">
+          <div class="msg-head">
+            <span class="name">${role === 'user' ? 'You' : 'WebForge'}</span>
+            ${copyBtn}
+          </div>
+          <div class="message-content ${role}-content">${contentHtml}</div>
+        </div>`;
     }
 
     container.appendChild(div);
     this._bindChatMessageActions(div);
     this._safeCreateIcons(div);
-    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    this._chatScrollCtrl?.scrollToBottom({ force: role === 'user', smooth: true });
     return bubbleId;
   }
 
@@ -4085,35 +5892,30 @@ export class WebForgeStudio {
   }
 
   _updateGeneratingUI(generating) {
+    // Keep #chatInput enabled during active runs so users can queue follow-ups
     const input = document.getElementById('chatInput');
-    const send = document.getElementById('chatSend');
-    const stop = document.getElementById('btnStop');
-    if (input) input.disabled = generating;
-    if (send) send.style.display = generating ? 'none' : '';
-    if (stop) stop.style.display = generating ? '' : 'none';
+    if (input) input.disabled = false;
+    this._syncPlanModeUI();
+    this._syncComposerSendState();
   }
 
-  _setRetryAvailable(show) {
-    document.getElementById('btnRetryGen')?.classList.toggle('hidden', !show);
+  _syncComposerSendState() {
+    window.WebForgeEditorShell?.sync?.();
   }
 
-  _updateStatusBar({ tokens, time, done, error }) {
+  _setRetryAvailable() {
+    // Phase 4: Retired duplicate composer #btnRetryGen — Retry lives once inline on the failed turn's FB-02 Alert.
+  }
+
+  _updateStatusBar() {
+    // Phase 3: Legacy "#statusInfo" spinner text ("3595t · 555.2s") is retired in favor of
+    // honest turn header telemetry + top-bar Status Island (NV-09). Keep #statusInfo hidden cleanly.
     const el = document.getElementById('statusInfo');
-    if (!el) return;
-    if (error) {
-      el.classList.remove('hidden');
-      el.innerHTML = `<i data-lucide="alert-circle"></i><span>${this._esc(String(error))}</span>`;
-      this._safeCreateIcons(el);
-      return;
-    }
-    if (done) {
+    if (el) {
       el.classList.add('hidden');
       el.textContent = '';
-      return;
     }
-    el.classList.remove('hidden');
-    el.innerHTML = `<i data-lucide="loader-2" class="lucide-spin"></i><span class="tabular-nums">${tokens || 0}t · ${time || 0}s</span>`;
-    this._safeCreateIcons(el);
+    this._updateTopbarStatusIsland();
   }
 
   _isConnectionError(err) {
@@ -4128,18 +5930,29 @@ export class WebForgeStudio {
     const previewBtn = document.getElementById('btnViewPreview');
     const filesBtn = document.getElementById('btnViewFiles');
     const diffBtn = document.getElementById('btnViewDiff');
+    const inspectorBtn = document.getElementById('btnViewInspector');
     const previewFrame = document.getElementById('previewFrameWrap');
     const codeView = document.getElementById('viewport-files');
     const diffView = document.getElementById('viewport-diff');
+    const inspectorView = document.getElementById('viewport-inspector');
 
     previewBtn?.classList.toggle('active', view === 'preview');
     filesBtn?.classList.toggle('active', view === 'files');
     diffBtn?.classList.toggle('active', view === 'diff');
+    inspectorBtn?.classList.toggle('active', view === 'inspector');
+
+    previewBtn?.setAttribute('aria-selected', view === 'preview' ? 'true' : 'false');
+    filesBtn?.setAttribute('aria-selected', view === 'files' ? 'true' : 'false');
+    diffBtn?.setAttribute('aria-selected', view === 'diff' ? 'true' : 'false');
+    inspectorBtn?.setAttribute('aria-selected', view === 'inspector' ? 'true' : 'false');
 
     previewFrame?.classList.toggle('hide', view !== 'preview');
     codeView?.classList.toggle('show', view === 'files');
     diffView?.classList.toggle('show', view === 'diff');
+    inspectorView?.classList.toggle('show', view === 'inspector');
 
+    const toolDock = document.getElementById('wfPreviewToolDock');
+    if (toolDock) toolDock.classList.toggle('is-hidden', view !== 'preview');
     const devBtns = document.getElementById('previewDeviceBtns');
     if (devBtns) devBtns.style.display = view === 'preview' ? 'flex' : 'none';
 
@@ -4148,22 +5961,55 @@ export class WebForgeStudio {
       this._ensureValidActiveFile(this.activeFilePath);
     } else if (view === 'diff') {
       this._renderDiffView();
+    } else if (view === 'inspector') {
+      this._renderActivityDrawer();
     }
+
+    this._updateMobilePaneUI();
 
     const seg = previewBtn?.closest('.seg');
     if (seg) requestAnimationFrame(() => syncSlidingTabIndicator(seg));
+    this._syncEditorShell();
   }
 
   _applyLayoutPrefs() {
     const chatPane = document.getElementById('chatPane');
     const drawer = document.getElementById('devtoolsDrawer');
-    if (chatPane && this.layoutPrefs.chatWidth) {
-      chatPane.style.width = `${Math.max(300, Math.min(720, this.layoutPrefs.chatWidth))}px`;
+    if (chatPane) {
+      const clampedW = clampChatPaneWidth(this.layoutPrefs.chatWidth);
+      this.layoutPrefs.chatWidth = clampedW;
+      chatPane.style.width = `${clampedW}px`;
     }
     if (drawer && this.layoutPrefs.devtoolsHeight) {
       drawer.style.height = `${Math.max(130, Math.min(460, this.layoutPrefs.devtoolsHeight))}px`;
     }
+    this._applyChatCollapseState();
     this._applyHomeSidebarState();
+  }
+
+  _applyChatCollapseState() {
+    const main = document.getElementById('workspaceMain');
+    const collapsed = Boolean(this.layoutPrefs?.chatCollapsed);
+    main?.classList.toggle('chat-collapsed', collapsed);
+    if (this._editorShellState) {
+      this._syncEditorShell();
+      return;
+    }
+    const btn = document.getElementById('btnToggleChatPane');
+    if (btn) {
+      btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      btn.setAttribute('aria-label', collapsed ? 'Expand chat panel' : 'Collapse chat panel');
+      btn.setAttribute('title', collapsed ? 'Show chat panel (Ctrl+\\)' : 'Collapse chat panel (Ctrl+\\)');
+      btn.innerHTML = `<i data-lucide="${collapsed ? 'panel-left-open' : 'panel-left-close'}"></i>`;
+      this._safeCreateIcons(btn);
+    }
+  }
+
+  toggleChatPane(force) {
+    const next = typeof force === 'boolean' ? force : !this.layoutPrefs.chatCollapsed;
+    this.layoutPrefs.chatCollapsed = next;
+    this._applyChatCollapseState();
+    safeStorageSet(STORAGE_KEYS.LAYOUT, JSON.stringify(this.layoutPrefs));
   }
 
   _setupResizers() {
@@ -4178,7 +6024,7 @@ export class WebForgeStudio {
       });
       document.addEventListener('mousemove', (e) => {
         if (!dragging) return;
-        const nextW = Math.max(300, Math.min(720, e.clientX));
+        const nextW = clampChatPaneWidth(e.clientX);
         chatPane.style.width = `${nextW}px`;
         this.layoutPrefs.chatWidth = nextW;
       });
@@ -4186,6 +6032,15 @@ export class WebForgeStudio {
         if (!dragging) return;
         dragging = false;
         document.body.classList.remove('is-resizing');
+        safeStorageSet(STORAGE_KEYS.LAYOUT, JSON.stringify(this.layoutPrefs));
+      });
+      chatResizer.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const delta = e.key === 'ArrowRight' ? 16 : -16;
+        const nextW = clampChatPaneWidth((this.layoutPrefs.chatWidth || 420) + delta);
+        chatPane.style.width = `${nextW}px`;
+        this.layoutPrefs.chatWidth = nextW;
         safeStorageSet(STORAGE_KEYS.LAYOUT, JSON.stringify(this.layoutPrefs));
       });
     }
@@ -4221,13 +6076,17 @@ export class WebForgeStudio {
   _updateMobilePaneUI() {
     const main = document.getElementById('workspaceMain');
     if (!main) return;
-    main.dataset.mobilePane = this.mobilePane;
+    const isChat = this.mobilePane === 'chat';
+    main.dataset.mobilePane = isChat ? 'chat' : 'stage';
+    const activeTab = isChat ? 'chat' : (this.stageView === 'diff' ? 'files' : this.stageView || 'preview');
     document.querySelectorAll('[data-mobile-pane-btn]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.mobilePaneBtn === this.mobilePane);
+      const match = btn.dataset.mobilePaneBtn === activeTab;
+      btn.classList.toggle('active', match);
+      btn.setAttribute('aria-selected', match ? 'true' : 'false');
     });
   }
 
-  // ── Command Palette (Ctrl/Cmd + K & Ctrl/Cmd + P) ──
+  // ── Command Palette (NV-05: Ctrl/Cmd + K & Ctrl/Cmd + P) ──
 
   _setupCommandPalette() {
     document.addEventListener('keydown', (e) => {
@@ -4264,12 +6123,31 @@ export class WebForgeStudio {
         }
       }
     });
+
+    document.getElementById('commandPaletteScopes')?.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('[data-palette-scope]');
+      if (!btn) return;
+      this._paletteScope = btn.dataset.paletteScope || 'all';
+      this._syncPaletteScopeTabs();
+      this._renderCommandPaletteResults(input?.value || '');
+      input?.focus();
+    });
+  }
+
+  _syncPaletteScopeTabs() {
+    document.querySelectorAll('#commandPaletteScopes [data-palette-scope]').forEach((btn) => {
+      const active = btn.dataset.paletteScope === this._paletteScope;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
   }
 
   openCommandPalette(prefill = '') {
     const modal = document.getElementById('commandPaletteModal');
     const input = document.getElementById('commandPaletteInput');
     if (!modal || !input) return;
+    this._paletteScope = prefill.startsWith('file:') ? 'files' : prefill.startsWith('cp:') ? 'checkpoints' : 'all';
+    this._syncPaletteScopeTabs();
     input.value = prefill;
     this._renderCommandPaletteResults(prefill);
     openDialogWithOrigin(modal, null, { instant: true });
@@ -4279,73 +6157,94 @@ export class WebForgeStudio {
   _renderCommandPaletteResults(query = '') {
     const listEl = document.getElementById('commandPaletteList');
     if (!listEl) return;
-    const rawQ = String(query || '').trim().toLowerCase();
-    const fileOnly = rawQ.startsWith('file:');
-    const q = fileOnly ? rawQ.slice(5).trim() : rawQ;
 
-    const commands = [];
-    if (!fileOnly) {
-      commands.push(
-        { group: 'Actions', label: 'Toggle Dark / Light Theme', hint: 'Appearance', icon: 'sun-moon', run: () => this.toggleTheme() },
-        { group: 'Actions', label: `Web Search: ${this.agentPrefs.webSearch ? 'On' : 'Off'} (Toggle)`, hint: 'Free, no key', icon: 'globe', run: () => this.toggleWebSearchPref() },
-        { group: 'Actions', label: `Parallel Sub-Agents: ${this.agentPrefs.subAgents ? 'Auto' : 'Off'} (Toggle)`, hint: 'Multi-agent', icon: 'git-fork', run: () => this.toggleSubAgentsPref() },
-        { group: 'Actions', label: 'Open UI Component Library Studio', hint: 'DESIGN.md & GitHub libs', icon: 'blocks', run: () => this.uiLibraryModal.open() },
-        { group: 'Actions', label: 'Open System instructions', hint: 'Settings', icon: 'sliders-horizontal', run: () => this.settingsView.open('system-instructions') },
-        { group: 'Actions', label: 'Open Model provider settings', hint: 'API / Local LLM', icon: 'cpu', run: () => this.settingsView.open('model-provider') },
-        { group: 'Actions', label: 'Open Settings', hint: 'Ctrl+,', icon: 'settings', run: () => this.settingsView.open() },
-        { group: 'Actions', label: 'Open Prompt builder', hint: '7-step builder', icon: 'wand-sparkles', run: () => this.openPromptBuilderModal() }
-      );
-      if (this.activeProjectId) {
-        commands.push(
-          { group: 'Workspace', label: 'Switch to Live Preview', hint: 'Stage', icon: 'monitor', run: () => this.switchWorkspaceView('preview') },
-          { group: 'Workspace', label: 'Switch to Code Editor', hint: 'Stage', icon: 'code-2', run: () => this.switchWorkspaceView('files') },
-          { group: 'Workspace', label: 'Switch to Diff Viewer', hint: 'Stage', icon: 'git-compare', run: () => this.switchWorkspaceView('diff') },
-          { group: 'Workspace', label: 'Toggle DevTools Drawer (Console / Network)', hint: 'Debug', icon: 'terminal', run: () => this.toggleDevtools() },
-          { group: 'Workspace', label: 'Manage Checkpoints', hint: 'Snapshots', icon: 'history', run: () => this.openCheckpointsModal() },
-          { group: 'Workspace', label: 'Export Project ZIP', hint: 'Download', icon: 'archive', run: () => this.exportAsZip() },
-          { group: 'Workspace', label: 'Back to Dashboard', hint: 'Home', icon: 'layout-dashboard', run: () => this.showHomeView() }
-        );
-      }
-    }
+    const checkpoints = this.activeProjectId ? listCheckpoints(this.activeProjectId) : [];
+    const catalog = buildCommandPaletteCatalog({
+      hasActiveProject: Boolean(this.activeProjectId),
+      theme: document.documentElement.getAttribute('data-theme') || 'dark',
+      mode: this.agentPrefs?.planMode ? 'plan' : 'build',
+      effort: this.provider?.reasoningEffort || 'auto',
+      webSearch: Boolean(this.agentPrefs?.webSearch),
+      subAgents: Boolean(this.agentPrefs?.subAgents),
+      chatCollapsed: Boolean(this.layoutPrefs?.chatCollapsed),
+      previewDevice: this.preview?.currentDevice || 'desktop',
+      files: this.activeProjectId ? Object.keys(this.VFS || {}) : [],
+      checkpoints,
+      projects: this.projectsList || [],
+      handlers: {
+        switchPreview: () => {
+          this.mobilePane = 'stage';
+          this.switchWorkspaceView('preview');
+        },
+        switchFiles: () => {
+          this.mobilePane = 'stage';
+          this.switchWorkspaceView('files');
+        },
+        switchDiff: () => {
+          this.mobilePane = 'stage';
+          this.switchWorkspaceView('diff');
+        },
+        switchInspector: () => {
+          this.mobilePane = 'stage';
+          this.switchWorkspaceView('inspector');
+        },
+        toggleChatPane: () => this.toggleChatPane(),
+        toggleInspect: () => {
+          this.mobilePane = 'stage';
+          this.switchWorkspaceView('preview');
+          const active = this.preview.toggleInspectMode();
+          this.showToast(active ? 'Select an element in preview to inline-edit or swap' : 'Element selection off');
+        },
+        setDevice: (device) => {
+          this.mobilePane = 'stage';
+          this.switchWorkspaceView('preview');
+          this.preview.setDevice(device);
+        },
+        refreshPreview: () => this.preview.refresh(),
+        toggleDevtools: () => this.toggleDevtools(),
+        exportZip: () => this.exportAsZip(),
+        showHome: () => this.showHomeView(),
+        setMode: (nextMode) => this.togglePlanMode(nextMode === 'plan'),
+        openModelEffort: () => this._toggleComposerPopover('model', true),
+        compactHistory: () => this.compactChatHistory(),
+        openProjectMemory: () => this.openProjectMemoryPanel(),
+        forkBranch: () => this.forkConversationBranchNow(),
+        resetWorkspace: () => this.resetProjectVFS(),
+        openCheckpoints: () => this.openCheckpointsModal(),
+        saveCheckpointNow: () => {
+          const cp = this.saveManualCheckpointNow();
+          this.showPromiseToast({
+            message: cp ? `Saved checkpoint: ${cp.label}` : 'Checkpoint saved',
+            tone: 'success',
+          });
+        },
+        restoreCheckpoint: (cpId) => this.restoreCheckpoint(cpId),
+        toggleTheme: () => this.toggleTheme(),
+        toggleWebSearch: () => this.toggleWebSearchPref(),
+        toggleSubAgents: () => this.toggleSubAgentsPref(),
+        openUiLibrary: () => this.uiLibraryModal.open(),
+        openPromptBuilder: () => this.openPromptBuilderModal(),
+        openProviderSettings: () => this.settingsView.open('model-provider'),
+        openSettings: () => this.settingsView.open(),
+        openFile: (filePath) => {
+          this.mobilePane = 'stage';
+          this.openFile(filePath, true);
+        },
+        openProject: (projectId) => this.openProject(projectId),
+      },
+    });
 
-    if (this.activeProjectId) {
-      Object.keys(this.VFS).sort().forEach((path) => {
-        commands.push({
-          group: 'Files',
-          label: path,
-          hint: 'Open in Code',
-          icon: 'file-code',
-          run: () => this.openFile(path, true),
-        });
-      });
-    }
-
-    if (!fileOnly) {
-      this.projectsList.forEach((p) => {
-        commands.push({
-          group: 'Projects',
-          label: `Open "${p.name}"`,
-          hint: p.tagline || 'Project',
-          icon: p.icon || 'folder',
-          run: () => this.openProject(p.id),
-        });
-      });
-    }
-
-    this._paletteItems = commands.filter((c) => !q || `${c.label} ${c.group} ${c.hint}`.toLowerCase().includes(q)).slice(0, 24);
+    this._paletteItems = filterCommandPalette(catalog, query, {
+      category: this._paletteScope,
+      limit: 30,
+    });
     this._paletteIndex = 0;
 
-    if (!this._paletteItems.length) {
-      listEl.innerHTML = `<div class="cp-empty">No matching commands or files.</div>`;
-      return;
-    }
-
-    listEl.innerHTML = this._paletteItems.map((item, i) => `
-      <button type="button" class="palette-row ${i === 0 ? 'active' : ''}" data-pal-idx="${i}">
-        <i data-lucide="${escapeHtml(item.icon)}"></i>
-        <span class="palette-label truncate">${escapeHtml(item.label)}</span>
-        <span class="palette-hint">${escapeHtml(item.group)} · ${escapeHtml(item.hint)}</span>
-      </button>`).join('');
+    const grouped = groupPaletteItems(this._paletteItems);
+    listEl.innerHTML = renderCommandPaletteResults(grouped, {
+      activeIndex: this._paletteIndex,
+      query: String(query || '').trim(),
+    });
 
     listEl.querySelectorAll('[data-pal-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4358,9 +6257,12 @@ export class WebForgeStudio {
   }
 
   _highlightPaletteRow() {
-    document.querySelectorAll('#commandPaletteList .palette-row').forEach((row, idx) => {
-      row.classList.toggle('active', idx === this._paletteIndex);
-      if (idx === this._paletteIndex) row.scrollIntoView({ block: 'nearest' });
+    document.querySelectorAll('#commandPaletteList .palette-row').forEach((row) => {
+      const idx = Number(row.dataset.palIdx);
+      const isActive = idx === this._paletteIndex;
+      row.classList.toggle('active', isActive);
+      row.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      if (isActive) row.scrollIntoView({ block: 'nearest' });
     });
   }
 
@@ -4540,13 +6442,15 @@ export class WebForgeStudio {
 
   _populateModelSelect() {
     const select = document.getElementById('modelSelect');
-    if (!select) return;
-    select.innerHTML = this.provider.models.length
-      ? this.provider.models.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === this.provider.model ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')
-      : '<option value="">No models loaded</option>';
-    if (this.provider.model) select.value = this.provider.model;
+    if (select) {
+      select.innerHTML = this.provider.models.length
+        ? this.provider.models.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === this.provider.model ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')
+        : '<option value="">No models loaded</option>';
+      if (this.provider.model) select.value = this.provider.model;
+    }
     this._syncModelComboboxLabel();
     this._renderModelComboboxList();
+    this._syncComposerModelEffort();
   }
 
   _renderModelComboboxList() {
@@ -4636,12 +6540,76 @@ export class WebForgeStudio {
       this._updateHomeStatusStrip();
       this._updateAiConnectBridge('connected', `${result.models} models available`);
       setTimeout(() => { setBtnLabel('Test Connect'); }, 2800);
+      this._maybeResumePendingConnectTurn();
     } else {
       setBtnLabel('Failed');
       this._updateAiConnectBridge('error', result.error || 'Connection failed');
       this.showToast(result.error, true);
       setTimeout(() => { setBtnLabel('Test Connect'); }, 2800);
     }
+  }
+
+  setProjectModelOverride(modelId, providerId = null, effort = null) {
+    if (!modelId) return;
+    const resolvedProviderId = providerId || this.provider.type;
+    const proj = this.projectsList.find((p) => p.id === this.activeProjectId) || null;
+    if (proj) {
+      const nextEffort = effort !== null ? effort : (proj.modelOverride?.effort ?? null);
+      proj.modelOverride = {
+        providerId: resolvedProviderId,
+        modelId,
+        effort: nextEffort,
+      };
+      this._saveProjects();
+    }
+    if (typeof this.provider.applySessionModelOverride === 'function') {
+      this.provider.applySessionModelOverride({
+        providerId: resolvedProviderId,
+        modelId,
+        effort: effort !== null ? effort : undefined,
+      });
+    } else {
+      this.provider.configure({ model: modelId });
+    }
+    this._syncModelComboboxLabel?.();
+    this._syncComposerModelEffort?.();
+    this._syncComposerConnectCard?.();
+    this._updateContextBudgetMeter?.();
+    this._updateHomeStatusStrip?.();
+    this._syncEditorShell?.();
+    const shortName = String(modelId).split('/').pop() || modelId;
+    if (effort === null) {
+      this.showPromiseToast?.({
+        message: `Project model set to ${shortName}`,
+        tone: 'info',
+      });
+    }
+  }
+
+  makeModelGlobalDefault(modelId, providerId = null) {
+    if (!modelId) return;
+    const resolvedProviderId = providerId || this.provider.type;
+    if (typeof this.provider.setRoleModel === 'function') {
+      this.provider.setRoleModel('build', modelId, resolvedProviderId);
+    } else {
+      this.provider.configure({ model: modelId });
+    }
+    const proj = this.projectsList.find((p) => p.id === this.activeProjectId) || null;
+    if (proj && proj.modelOverride) {
+      proj.modelOverride = null;
+      this._saveProjects();
+    }
+    this._syncModelComboboxLabel?.();
+    this._syncComposerModelEffort?.();
+    this._syncComposerConnectCard?.();
+    this._updateContextBudgetMeter?.();
+    this._updateHomeStatusStrip?.();
+    this._syncEditorShell?.();
+    const shortName = String(modelId).split('/').pop() || modelId;
+    this.showPromiseToast?.({
+      message: `Default model set to ${shortName}`,
+      tone: 'success',
+    });
   }
 
   async fetchModels() {
@@ -4653,9 +6621,12 @@ export class WebForgeStudio {
       this._updateHomeStatusStrip();
       this._updateAiConnectBridge('connected', `${this.provider.models.length} models ready`);
       this.showToast(`Loaded ${this.provider.models.length} models`);
+      this._maybeResumePendingConnectTurn();
     } catch (e) {
       this._updateAiConnectBridge('error', e.message || 'Could not load models');
       this.showToast(e.message, true);
+    } finally {
+      this._syncEditorShell?.();
     }
   }
 
@@ -4692,6 +6663,9 @@ export class WebForgeStudio {
     const dot = document.querySelector('.project-name .dot');
     if (dot) dot.style.background = this.provider.connected ? 'var(--md-success)' : 'var(--md-text-dim)';
     this._updateAiConnectBridge();
+    this._syncComposerConnectCard();
+    this._syncComposerModelEffort();
+    this._syncEditorShell();
   }
 
   _updateProviderUI() {
@@ -4702,55 +6676,471 @@ export class WebForgeStudio {
     this._updateAiConnectBridge('idle');
   }
 
-  // ── Skills UI ──
+  // ── Phase 5: Unified Composer Controllers (AI-01, AI-19, AI-16, AI-24, Skills, Slash) ──
+
+  _syncComposerModelEffort() {
+    window.WebForgeEditorShell?.sync?.();
+    if (this._activeComposerPopover === 'model') {
+      this._renderModelEffortPopover();
+    }
+  }
+
+  _toggleComposerPopover(name = '', force) {
+    const map = {
+      add: { pop: 'wsAddMenuPopover', btn: 'btnWsAddMenu' },
+      model: { pop: 'wsModelEffortPopover', btn: 'btnWsModelEffort' },
+      skills: { pop: 'wsSkillsPopover', btn: 'btnWsSkillsChip' },
+      context: { pop: 'contextBudgetPopover', btn: 'contextBudgetMeter' },
+    };
+    const isSame = this._activeComposerPopover === name;
+    const nextName =
+      typeof force === 'boolean'
+        ? (force ? name : (isSame || !name ? '' : this._activeComposerPopover))
+        : (isSame ? '' : name);
+
+    this._activeComposerPopover = nextName;
+    this.skillsDockOpen = nextName === 'skills';
+
+    Object.entries(map).forEach(([key, ids]) => {
+      const open = key === nextName;
+      const pop = document.getElementById(ids.pop);
+      const btn = document.getElementById(ids.btn);
+      if (pop) pop.classList.toggle('hidden', !open);
+      if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+
+    const ctxWrap = document.getElementById('contextBudgetWrap');
+    if (ctxWrap) ctxWrap.classList.toggle('is-open', nextName === 'context');
+
+    if (nextName === 'add') this._renderComposerAddMenu();
+    else if (nextName === 'model') this._renderModelEffortPopover();
+    else if (nextName === 'skills') this._renderSkillsPopoverContent();
+    else if (nextName === 'context') this._updateContextBudgetMeter();
+  }
+
+  _renderComposerAddMenu() {
+    const pop = document.getElementById('wsAddMenuPopover');
+    if (!pop) return;
+    const activeLib = this.uiLibraryManager?.getActiveLibrary();
+    const skillsSummary = getUnifiedSkillsSummary(this.skillManager);
+    const pinnedSet = this._getPinnedSet();
+    const vfsPaths = Object.keys(this.VFS || {}).sort();
+
+    pop.innerHTML = renderComposerAddMenu({
+      vfsPaths,
+      pinnedSet,
+      activeLibraryName: activeLib ? activeLib.name : 'Off',
+      skillsSummary,
+      webSearch: Boolean(this.agentPrefs.webSearch),
+      subAgents: Boolean(this.agentPrefs.subAgents),
+    });
+
+    pop.querySelector('[data-composer-action="attach-image"]')?.addEventListener('click', () => {
+      this._toggleComposerPopover('', false);
+      document.getElementById('wsAttachInput')?.click();
+    });
+    pop.querySelector('[data-composer-action="open-ui-library"]')?.addEventListener('click', () => {
+      this._toggleComposerPopover('', false);
+      this.uiLibraryModal.open(null, null, { mode: 'attach-chat', chatTarget: 'ws' });
+    });
+    pop.querySelector('[data-composer-action="open-prompt-builder"]')?.addEventListener('click', (e) => {
+      this._toggleComposerPopover('', false);
+      this.openPromptBuilderModal(e.currentTarget);
+    });
+    pop.querySelector('[data-composer-action="open-skills"]')?.addEventListener('click', () => {
+      this._toggleComposerPopover('skills', true);
+    });
+    pop.querySelector('[data-composer-action="project-memory"]')?.addEventListener('click', () => {
+      this._toggleComposerPopover('', false);
+      this.openProjectMemoryPanel();
+    });
+    pop.querySelector('[data-composer-action="verify-fix"]')?.addEventListener('click', () => {
+      this._toggleComposerPopover('', false);
+      this.triggerAutoFix();
+    });
+    pop.querySelector('[data-composer-toggle="web-search"]')?.addEventListener('change', (e) => {
+      this.toggleWebSearchPref(e.target.checked);
+    });
+    pop.querySelector('[data-composer-toggle="sub-agents"]')?.addEventListener('change', (e) => {
+      this.toggleSubAgentsPref(e.target.checked);
+    });
+    pop.querySelectorAll('[data-composer-pin]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.togglePinFile(btn.dataset.composerPin);
+        this._renderComposerAddMenu();
+      });
+    });
+  }
+
+  _renderModelEffortPopover() {
+    const pop = document.getElementById('wsModelEffortPopover');
+    if (!pop) return;
+    const meta = resolveProviderMeta(this.provider, PROVIDER_PRESETS);
+    pop.innerHTML = renderModelEffortPopover({
+      providerName: meta.providerName,
+      activeModel: this.provider?.model || '',
+      activeEffort: this.provider?.thinkingBudget || 'auto',
+      models: this.provider?.models || [],
+    });
+
+    pop.querySelectorAll('[data-composer-effort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextEffort = btn.dataset.composerEffort;
+        this.provider.configure({ thinkingBudget: nextEffort });
+        this._syncComposerModelEffort();
+        this._updateSettingsParamsSummary?.();
+        this.showPromiseToast({
+          message: `Thinking effort set to ${nextEffort.toUpperCase()}`,
+          tone: 'info',
+        });
+      });
+    });
+
+    pop.querySelectorAll('[data-composer-model]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const modelId = btn.dataset.composerModel;
+        const found = (this.provider.models || []).find((m) => m.id === modelId);
+        this.provider.configure({
+          model: modelId,
+          contextWindow: found?.contextLength || this.provider.contextWindow,
+        });
+        this._syncModelComboboxLabel();
+        this._syncComposerModelEffort();
+        this._syncComposerConnectCard();
+        this._updateContextBudgetMeter();
+        this._updateHomeStatusStrip();
+        this._toggleComposerPopover('', false);
+        this.showPromiseToast({ message: `Switched model to ${modelId.split('/').pop()}`, tone: 'info' });
+      });
+    });
+
+    pop.querySelector('[data-composer-action="open-providers"]')?.addEventListener('click', () => {
+      this._toggleComposerPopover('', false);
+      this.settingsView.open('model-provider');
+    });
+  }
+
+  // ── Skills UI (Single Source of Truth) ──
 
   _renderSkillsIndicator() {
+    const summary = getUnifiedSkillsSummary(this.skillManager);
     this._syncPopoverSkillCounts();
-    const enabled = this.skillManager.getActiveCount();
     const tabCount = document.getElementById('settingsSkillsTabCount');
-    if (tabCount) tabCount.textContent = String(enabled);
-    const container = document.getElementById('skillsIndicatorRow');
-    if (!container) return;
-    container.classList.toggle('open', this.skillsDockOpen);
-    container.innerHTML = `
-      <button type="button" class="skills-launcher" id="btnToggleSkillsDock" aria-expanded="${this.skillsDockOpen}">
-        <i data-lucide="sparkles"></i>
-        <span>Skills</span>
-        <strong class="tabular-nums">${enabled}</strong>
-      </button>
-      <div class="skills-panel" role="menu" aria-label="Skill toggles">
-        <div class="skills-panel-head">
-          <div><strong>Active Skills</strong><small>${enabled} of ${this.skillManager.skills.length} enabled</small></div>
-          <button type="button" class="icon-action-btn" id="btnSkillsOpenSys" title="System Instructions" aria-label="Open System Instructions"><i data-lucide="sliders-horizontal"></i></button>
-        </div>
-        <div class="skills-mini-list">
-          ${this.skillManager.skills.map((s) => `
-            <label class="skill-toggle-row ${s.enabled ? 'active' : ''}">
-              <span class="skill-toggle-copy"><b>${escapeHtml(s.name)}</b><small>${escapeHtml(s.description)}</small></span>
-              <input type="checkbox" class="m3-switch" data-skill-id="${escapeHtml(s.id)}" ${s.enabled ? 'checked' : ''} aria-label="Toggle ${escapeHtml(s.name)}">
-            </label>`).join('')}
-        </div>
-      </div>`;
+    if (tabCount) tabCount.textContent = String(summary.enabled);
+    window.WebForgeEditorShell?.sync?.();
+    if (this._activeComposerPopover === 'skills') {
+      this._renderSkillsPopoverContent();
+    }
+    if (this._activeComposerPopover === 'add') {
+      this._renderComposerAddMenu();
+    }
+  }
 
-    document.getElementById('btnToggleSkillsDock')?.addEventListener('click', () => {
-      this.skillsDockOpen = !this.skillsDockOpen;
-      this._renderSkillsIndicator();
+  _renderSkillsPopoverContent() {
+    const pop = document.getElementById('wsSkillsPopover');
+    if (!pop) return;
+    const summary = getUnifiedSkillsSummary(this.skillManager);
+    pop.innerHTML = renderSkillsPopover({
+      skills: this.skillManager.skills,
+      enabled: summary.enabled,
+      total: summary.total,
     });
-    document.getElementById('btnSkillsOpenSys')?.addEventListener('click', () => {
-      this.skillsDockOpen = false;
-      this._renderSkillsIndicator();
+
+    pop.querySelector('[data-composer-action="open-system-instructions"]')?.addEventListener('click', () => {
+      this._toggleComposerPopover('', false);
       this.openSystemDrawer();
     });
-    container.querySelectorAll('[data-skill-id]').forEach((cb) => {
+    pop.querySelectorAll('[data-ws-skill-toggle]').forEach((cb) => {
       cb.addEventListener('change', () => {
-        this.skillManager.toggle(cb.dataset.skillId);
-        this.skillsDockOpen = true;
+        this.skillManager.toggle(cb.dataset.wsSkillToggle);
         this._renderSkillsIndicator();
         this._renderSkillsSettingsList();
         this._updateContextBudgetMeter();
       });
     });
-    this._safeCreateIcons(container);
+  }
+
+  // ── AI-24 Message Queue ──
+
+  _enqueueComposerInput(explicitText = '') {
+    const input = document.getElementById('chatInput');
+    const raw = explicitText || (input?.value || '').trim();
+    if (!raw) return null;
+    const item = this.messageQueue.enqueue(raw, {
+      mode: this.agentPrefs.planMode ? 'plan' : 'build',
+    });
+    if (!item) return null;
+    if (input && !explicitText) {
+      input.value = '';
+      this.autoGrow(input);
+    } else if (input && input.value.trim() === raw) {
+      input.value = '';
+      this.autoGrow(input);
+    }
+    this._closeSlashMenu();
+    this._renderMessageQueue();
+    this._syncComposerSendState();
+    this._updateContextBudgetMeter();
+    this.showPromiseToast({
+      message: `Queued (${this.messageQueue.size}) — will send when current run finishes`,
+      tone: 'info',
+    });
+    return item;
+  }
+
+  _renderMessageQueue() {
+    window.WebForgeEditorShell?.sync?.();
+    const slot = document.getElementById('wfMessageQueueSlot');
+    if (!slot) return;
+    const items = this.messageQueue.list();
+    if (!items.length) {
+      this._queueEditingId = '';
+      slot.innerHTML = '';
+      slot.classList.add('hidden');
+      return;
+    }
+    slot.classList.remove('hidden');
+    slot.innerHTML = renderMessageQueueInteractive(items, { editingId: this._queueEditingId });
+
+    slot.querySelector('[data-queue-action="clear-all"]')?.addEventListener('click', () => {
+      const snapshot = this.messageQueue.clear();
+      this._queueEditingId = '';
+      this._renderMessageQueue();
+      this.showPromiseToast({
+        message: `Cleared ${snapshot.length} queued message${snapshot.length === 1 ? '' : 's'}`,
+        tone: 'info',
+        actionLabel: 'Undo',
+        onAction: () => {
+          snapshot.forEach((it) => this.messageQueue.restore(it));
+          this._renderMessageQueue();
+        },
+      });
+    });
+
+    slot.querySelectorAll('[data-queue-action]').forEach((btn) => {
+      const action = btn.dataset.queueAction;
+      const qid = btn.dataset.queueId;
+      if (!qid) return;
+
+      if (action === 'up') {
+        btn.addEventListener('click', () => {
+          this.messageQueue.move(qid, -1);
+          this._renderMessageQueue();
+        });
+      } else if (action === 'down') {
+        btn.addEventListener('click', () => {
+          this.messageQueue.move(qid, 1);
+          this._renderMessageQueue();
+        });
+      } else if (action === 'edit') {
+        btn.addEventListener('click', () => {
+          this._queueEditingId = qid;
+          this._renderMessageQueue();
+          const editInput = slot.querySelector(`[data-queue-edit-input="${CSS.escape(qid)}"]`);
+          if (editInput) {
+            editInput.focus();
+            editInput.select();
+          }
+        });
+      } else if (action === 'save-edit') {
+        btn.addEventListener('click', () => {
+          const editInput = slot.querySelector(`[data-queue-edit-input="${CSS.escape(qid)}"]`);
+          if (editInput && editInput.value.trim()) {
+            this.messageQueue.update(qid, editInput.value.trim());
+          }
+          this._queueEditingId = '';
+          this._renderMessageQueue();
+        });
+      } else if (action === 'cancel-edit') {
+        btn.addEventListener('click', () => {
+          this._queueEditingId = '';
+          this._renderMessageQueue();
+        });
+      } else if (action === 'remove') {
+        btn.addEventListener('click', () => {
+          const removed = this.messageQueue.remove(qid);
+          if (this._queueEditingId === qid) this._queueEditingId = '';
+          this._renderMessageQueue();
+          if (removed) {
+            this.showPromiseToast({
+              message: 'Removed queued message',
+              tone: 'info',
+              actionLabel: 'Undo',
+              onAction: () => {
+                this.messageQueue.restore(removed.item, removed.index);
+                this._renderMessageQueue();
+              },
+            });
+          }
+        });
+      } else if (action === 'send-now') {
+        btn.addEventListener('click', () => {
+          const taken = this.messageQueue.takeById(qid);
+          this._queueEditingId = '';
+          this._renderMessageQueue();
+          if (!taken) return;
+          if (this.isGenerating) {
+            this._pendingSendNowItem = taken;
+            this.stopGeneration();
+            setTimeout(() => this._drainMessageQueueIfReady(), 120);
+          } else {
+            this._dispatchQueuedItem(taken);
+          }
+        });
+      }
+    });
+
+    slot.querySelectorAll('[data-queue-edit-input]').forEach((inp) => {
+      const qid = inp.dataset.queueEditInput;
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (inp.value.trim()) this.messageQueue.update(qid, inp.value.trim());
+          this._queueEditingId = '';
+          this._renderMessageQueue();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          this._queueEditingId = '';
+          this._renderMessageQueue();
+        }
+      });
+    });
+  }
+
+  _dispatchQueuedItem(item) {
+    if (!item || !item.text) return;
+    if (item.mode === 'plan' && !this.agentPrefs.planMode) {
+      this.agentPrefs.planMode = true;
+      this._saveAgentPrefs();
+      this._syncPlanModeUI();
+    } else if (item.mode === 'build' && this.agentPrefs.planMode) {
+      this.agentPrefs.planMode = false;
+      this._saveAgentPrefs();
+      this._syncPlanModeUI();
+    }
+    this.sendChatMessage({ customUserMessage: item.text });
+  }
+
+  _drainMessageQueueIfReady() {
+    if (this.isGenerating) return;
+    if (this._pendingSendNowItem) {
+      const next = this._pendingSendNowItem;
+      this._pendingSendNowItem = null;
+      this._dispatchQueuedItem(next);
+      return;
+    }
+    if (this._userStoppedGeneration) return;
+    if (this.messageQueue.size > 0) {
+      const next = this.messageQueue.shift();
+      this._renderMessageQueue();
+      if (next) {
+        setTimeout(() => {
+          if (!this.isGenerating) this._dispatchQueuedItem(next);
+        }, 180);
+      }
+    }
+  }
+
+  // ── Slash Commands (/plan /fix /library /skill /clear /checkpoint) ──
+
+  _closeSlashMenu() {
+    this._slashMatches = [];
+    this._slashIndex = 0;
+    const menu = document.getElementById('wfSlashMenu');
+    if (menu) {
+      menu.classList.add('hidden');
+      menu.innerHTML = '';
+    }
+  }
+
+  _updateSlashMenu() {
+    const input = document.getElementById('chatInput');
+    const menu = document.getElementById('wfSlashMenu');
+    if (!input || !menu) return;
+    const matches = matchSlashCommands(input.value);
+    this._slashMatches = matches;
+    if (!matches.length) {
+      this._closeSlashMenu();
+      return;
+    }
+    this._slashIndex = Math.max(0, Math.min(this._slashIndex, matches.length - 1));
+    menu.classList.remove('hidden');
+    menu.innerHTML = renderSlashCommandMenu(matches, this._slashIndex);
+    menu.querySelectorAll('[data-slash-cmd]').forEach((btn, idx) => {
+      btn.addEventListener('mousemove', () => {
+        if (this._slashIndex === idx) return;
+        this._slashIndex = idx;
+        menu.querySelectorAll('[data-slash-cmd]').forEach((b, i) => {
+          b.classList.toggle('is-active', i === idx);
+          b.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+        });
+      });
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this._executeSlashCommand(btn.dataset.slashCmd);
+      });
+    });
+  }
+
+  _executeSlashCommand(cmdId) {
+    const input = document.getElementById('chatInput');
+    if (input) {
+      input.value = '';
+      this.autoGrow(input);
+    }
+    this._closeSlashMenu();
+    this._syncComposerSendState();
+    this._updateContextBudgetMeter();
+
+    if (cmdId === 'plan') {
+      this.togglePlanMode();
+      input?.focus();
+    } else if (cmdId === 'fix') {
+      this.triggerAutoFix();
+    } else if (cmdId === 'library') {
+      this.uiLibraryModal.open(null, null, { mode: 'attach-chat', chatTarget: 'ws' });
+    } else if (cmdId === 'skill') {
+      if (window.WebForgeEditorShell?.openComposerMenu) {
+        window.WebForgeEditorShell.openComposerMenu('add-skills');
+      } else {
+        this._toggleComposerPopover('skills', true);
+      }
+    } else if (cmdId === 'clear') {
+      this.clearProjectChatWithUndo();
+    } else if (cmdId === 'checkpoint') {
+      const cp = this.saveManualCheckpointNow();
+      this.showPromiseToast({
+        message: cp ? `Checkpoint saved: ${cp.label}` : 'Checkpoint saved',
+        tone: 'success',
+      });
+    }
+    window.WebForgeEditorShell?.sync?.();
+  }
+
+  clearProjectChatWithUndo() {
+    const chatMsgs = document.getElementById('chatMessages');
+    if (!chatMsgs) return;
+    const prevHtml = chatMsgs.innerHTML;
+    const prevHistory = this.conversationHistory.map((m) => ({ ...m }));
+    this.conversationHistory = [];
+    const proj = this._getActiveProject();
+    this._mountWorkspaceEmptyState(chatMsgs, proj);
+    this._safeCreateIcons(chatMsgs);
+    this._saveChatHistory();
+    this._updateContextBudgetMeter();
+    this.showPromiseToast({
+      message: 'Cleared workspace chat history',
+      tone: 'info',
+      actionLabel: 'Undo',
+      onAction: () => {
+        this.conversationHistory = prevHistory;
+        this._workspaceStarters = [];
+        chatMsgs.innerHTML = prevHtml;
+        this._bindChatMessageActions(chatMsgs);
+        this._saveChatHistory();
+        this._updateContextBudgetMeter();
+      },
+    });
   }
 
   _renderSkillsSettingsList() {
@@ -4818,18 +7208,25 @@ export class WebForgeStudio {
     const out = document.getElementById('webSearchTestResult');
     if (btn) { btn.disabled = true; btn.textContent = 'Searching…'; }
     try {
-      const res = await performWebSearch('React 19 Tailwind CSS latest features', { limit: 4 });
+      const res = await performWebSearch('React 19 Tailwind CSS latest features', {
+        limit: 4,
+        provider: this.agentPrefs.searchProvider || 'free',
+        apiKey: this.agentPrefs.searchApiKey || '',
+      });
       if (out) {
         out.classList.remove('hidden');
         if (!res.results?.length) {
-          out.innerHTML = `<span>No results returned (check internet connection).</span>`;
+          out.innerHTML = `<span>${escapeHtml(res.error || 'No results returned (check internet connection).')}</span>`;
         } else {
           out.innerHTML = `
             <div class="gh-discover-head">
               <span>Live Search OK · ${escapeHtml(res.engine)} (${res.elapsedMs}ms)</span>
               <span class="tabular-nums">${res.results.length} results</span>
             </div>
-            ${res.results.slice(0, 3).map((r) => `
+            ${res.results
+              .filter((r) => /^https?:\/\//i.test(String(r.url || '')))
+              .slice(0, 3)
+              .map((r) => `
               <div class="web-search-result-item">
                 <a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.title)}</a>
                 ${r.snippet ? `<small>${escapeHtml(r.snippet.slice(0, 140))}</small>` : ''}
@@ -4982,22 +7379,194 @@ export class WebForgeStudio {
     }
   }
 
-  editSelectedElement() {
+  editSelectedElement(customPrompt = '') {
     const ctx = this.preview.getSelectedElementContext();
     if (!ctx) return;
-    const chip = document.getElementById('selectedElementChip');
-    const chipText = document.getElementById('selectedElementChipText');
-    if (chip && chipText && this.preview.selectedElement) {
-      chipText.textContent = this.preview.selectedElement.label;
-      chip.classList.remove('hidden');
-      this._safeCreateIcons(chip);
-    }
+    this.closeInlineEdit({ keepSelection: true });
     this.preview.tooltip?.classList.remove('visible');
     if (this.preview.inspectMode) this.preview.toggleInspectMode(false);
+    if (window.innerWidth <= 900) {
+      this.mobilePane = 'chat';
+      this._updateMobilePaneUI();
+    }
     const input = document.getElementById('chatInput');
     if (input) {
+      if (customPrompt) {
+        input.value = customPrompt;
+      }
       input.focus();
-      input.placeholder = 'Describe changes to the selected element…';
+    }
+    window.WebForgeEditorShell?.sync?.();
+  }
+
+  /**
+   * AI-23: Open word-level Inline Edit panel for the selected preview element.
+   */
+  openInlineEditForSelectedElement() {
+    const sel = this.preview?.selectedElement;
+    const tooltip = this.preview?.tooltip;
+    const quickBar = document.getElementById('wfTooltipQuickBar');
+    const panel = document.getElementById('wfInlineEditPanel');
+    if (!sel || !tooltip || !panel) return;
+
+    const originalText = String(sel.text || '').trim();
+    const matchInfo = findTextMatchesInVfs(this.VFS, originalText);
+    const wordDiff = computeWordDiff(originalText, originalText);
+
+    this._inlineEditState = {
+      element: { ...sel },
+      originalText,
+      draftText: originalText,
+      matchInfo,
+    };
+
+    panel.innerHTML = renderInlineEditCard({
+      element: sel,
+      originalText,
+      draftText: originalText,
+      wordDiff,
+      matchInfo,
+    });
+    if (quickBar) quickBar.classList.add('hidden');
+    panel.classList.remove('hidden');
+    tooltip.classList.add('visible', 'is-inline-editing');
+
+    // Keep expanded inline-edit card comfortably inside viewport bounds
+    const rect = tooltip.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 12) {
+      tooltip.style.left = `${Math.max(12, window.innerWidth - rect.width - 12)}px`;
+    }
+    if (rect.bottom > window.innerHeight - 12) {
+      tooltip.style.top = `${Math.max(56, window.innerHeight - rect.height - 12)}px`;
+    }
+
+    const inputEl = document.getElementById('wfInlineEditInput');
+    const applyBtn = document.getElementById('btnInlineEditApply');
+    const sendAiBtn = document.getElementById('btnInlineEditSendAi');
+    const cancelBtn = document.getElementById('btnInlineEditCancel');
+
+    inputEl?.addEventListener('input', () => {
+      if (!this._inlineEditState) return;
+      this._inlineEditState.draftText = inputEl.value;
+      this._refreshInlineEditDiffSlot();
+    });
+
+    inputEl?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closeInlineEdit();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        this.applyInlineEditChanges();
+      }
+    });
+
+    applyBtn?.addEventListener('click', () => this.applyInlineEditChanges());
+    sendAiBtn?.addEventListener('click', () => {
+      const st = this._inlineEditState;
+      const nextText = String(st?.draftText || '').trim();
+      const origText = String(st?.originalText || '').trim();
+      const prefill =
+        nextText && nextText !== origText
+          ? `Update this element's copy from "${origText}" to "${nextText}".`
+          : '';
+      this.editSelectedElement(prefill);
+    });
+    cancelBtn?.addEventListener('click', () => this.closeInlineEdit());
+
+    requestAnimationFrame(() => {
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.select();
+      }
+    });
+  }
+
+  _refreshInlineEditDiffSlot() {
+    const st = this._inlineEditState;
+    const diffSlot = document.getElementById('wfInlineEditDiffSlot');
+    const applyBtn = document.getElementById('btnInlineEditApply');
+    if (!st || !diffSlot) return;
+
+    const wordDiff = computeWordDiff(st.originalText, st.draftText);
+    if (applyBtn) {
+      applyBtn.disabled = !(st.matchInfo?.matched && wordDiff.changed);
+    }
+
+    if (wordDiff.changed) {
+      diffSlot.innerHTML = `
+        <div class="wf-inline-edit-diff" aria-label="Word-level diff preview">
+          <div class="wf-inline-edit-diff-head wf-tabular">
+            <span>Word diff</span>
+            <span class="wf-diff-stats wf-mono">
+              ${wordDiff.addedWords > 0 ? `<span class="wf-stat-add">+${wordDiff.addedWords}w</span>` : ''}
+              ${wordDiff.removedWords > 0 ? `<span class="wf-stat-del">-${wordDiff.removedWords}w</span>` : ''}
+            </span>
+          </div>
+          <div class="wf-inline-edit-diff-body">
+            ${wordDiff.tokens
+              .map((t) => {
+                if (t.kind === 'del') return `<del class="wf-wdiff-del">${escapeHtml(t.text)}</del>`;
+                if (t.kind === 'add') return `<ins class="wf-wdiff-add">${escapeHtml(t.text)}</ins>`;
+                return `<span class="wf-wdiff-eq">${escapeHtml(t.text)}</span>`;
+              })
+              .join('')}
+          </div>
+        </div>`;
+    } else {
+      diffSlot.innerHTML = `<div class="wf-inline-edit-hint">Edit text above to preview word-level changes.</div>`;
+    }
+  }
+
+  applyInlineEditChanges() {
+    const st = this._inlineEditState;
+    if (!st) return;
+    const prevVfs = JSON.parse(JSON.stringify(this.VFS || {}));
+    const result = applyInlineTextEditToVfs(this.VFS, {
+      filePath: st.matchInfo?.filePath || '',
+      originalText: st.originalText,
+      nextText: st.draftText,
+    });
+
+    if (!result.ok) {
+      this.showPromiseToast({
+        message: result.reason || 'Could not apply inline edit directly.',
+        tone: 'error',
+      });
+      return;
+    }
+
+    this.saveVFSHistory();
+    this.VFS = result.nextVfs;
+    this._syncVfsSurfaceAfterMutation();
+    this.closeInlineEdit({ keepSelection: false });
+    this.preview.clearSelectedElement();
+    if (this.preview.inspectMode) this.preview.toggleInspectMode(false);
+
+    this.showPromiseToast({
+      message: `Updated copy in ${result.filePath}`,
+      tone: 'success',
+      undoLabel: 'Undo',
+      onUndo: () => {
+        this.VFS = prevVfs;
+        this._syncVfsSurfaceAfterMutation();
+        this.showPromiseToast({ message: `Restored ${result.filePath}`, tone: 'info' });
+      },
+    });
+  }
+
+  closeInlineEdit({ keepSelection = false } = {}) {
+    this._inlineEditState = null;
+    const panel = document.getElementById('wfInlineEditPanel');
+    const quickBar = document.getElementById('wfTooltipQuickBar');
+    if (panel) {
+      panel.classList.add('hidden');
+      panel.innerHTML = '';
+    }
+    if (quickBar) quickBar.classList.remove('hidden');
+    this.preview?.tooltip?.classList.remove('is-inline-editing');
+    if (!keepSelection) {
+      this.preview?.tooltip?.classList.remove('visible');
     }
   }
 
@@ -5059,7 +7628,7 @@ export class WebForgeStudio {
   autoGrow(el) {
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
   }
 
   _populateCardIcons() {
@@ -5125,7 +7694,6 @@ export class WebForgeStudio {
     document.getElementById('btnHomeQuickUiLib')?.addEventListener('click', () => this.uiLibraryModal.open());
     document.getElementById('btnHomeQuickGithub')?.addEventListener('click', () => this.uiLibraryModal.open(null, 'github'));
     document.getElementById('btnHomePlanToggle')?.addEventListener('click', () => this.togglePlanMode());
-    document.getElementById('btnWsPlanToggle')?.addEventListener('click', () => this.togglePlanMode());
     document.getElementById('btnNewProjectHome')?.addEventListener('click', () => {
       this.setHomeDrawerOpen(false);
       this.createNewProject();
@@ -5200,9 +7768,12 @@ export class WebForgeStudio {
       if (dd && btn && !dd.contains(e.target) && !btn.contains(e.target)) {
         this.toggleProjectDropdown(false);
       }
-      const ctxWrap = document.getElementById('contextBudgetWrap');
-      if (ctxWrap && !ctxWrap.contains(e.target)) {
-        ctxWrap.classList.remove('is-open');
+      const composerDock = document.getElementById('wsComposerDock');
+      const evtPath = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      const insideComposer = Boolean(composerDock && (evtPath.includes(composerDock) || composerDock.contains(e.target)));
+      if (composerDock && !insideComposer) {
+        if (this._activeComposerPopover) this._toggleComposerPopover('', false);
+        if (this._slashMatches.length) this._closeSlashMenu();
       }
       const homeRingWrap = document.getElementById('homeTokenRingWrap');
       if (homeRingWrap && !homeRingWrap.contains(e.target)) {
@@ -5211,10 +7782,6 @@ export class WebForgeStudio {
       const homeTools = document.getElementById('homeToolsWrap');
       if (homeTools && !homeTools.contains(e.target)) {
         this.toggleComposerToolsMenu('home', false);
-      }
-      const wsTools = document.getElementById('wsToolsWrap');
-      if (wsTools && !wsTools.contains(e.target)) {
-        this.toggleComposerToolsMenu('ws', false);
       }
       const topbarMore = document.getElementById('topbarMoreWrap');
       if (topbarMore && !topbarMore.contains(e.target)) {
@@ -5238,20 +7805,30 @@ export class WebForgeStudio {
         return;
       }
       if (e.key === 'Escape') {
+        if (this._slashMatches.length) {
+          this._closeSlashMenu();
+          return;
+        }
+        if (this._activeComposerPopover) {
+          this._toggleComposerPopover('', false);
+          return;
+        }
         const pop = document.getElementById('homeModelPopover');
         if (pop && !pop.hidden) {
           this.toggleHomeModelPopover(false);
           return;
         }
         this.toggleComposerToolsMenu('home', false);
-        this.toggleComposerToolsMenu('ws', false);
         this.toggleToolbarMoreMenu('topbar', false);
         this.toggleToolbarMoreMenu('ws', false);
         document.getElementById('homeTokenRingWrap')?.classList.remove('is-open');
-        document.getElementById('contextBudgetWrap')?.classList.remove('is-open');
         if (this._openActivityTurnId) this.closeActivityDrawer();
         if (this.settingsView?.isOpen && !document.querySelector('dialog[open]')) {
           this.settingsView.close();
+          return;
+        }
+        if (this.isGenerating && !document.querySelector('dialog[open]')) {
+          this.stopGeneration();
           return;
         }
       }
@@ -5264,45 +7841,47 @@ export class WebForgeStudio {
       }
     });
 
-    // Mobile Workspace Pane Switcher
+    // Mobile & Tablet Responsive Workspace Pane Switcher (Chat | Preview | Code | Inspector)
     document.querySelectorAll('[data-mobile-pane-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.mobilePane = btn.dataset.mobilePaneBtn;
-        this._updateMobilePaneUI();
+        const target = btn.dataset.mobilePaneBtn || 'chat';
+        if (target === 'chat') {
+          this.mobilePane = 'chat';
+          this._updateMobilePaneUI();
+        } else {
+          this.mobilePane = 'stage';
+          this.switchWorkspaceView(target);
+        }
       });
     });
 
-    // Chat Composer
-    const chatInput = document.getElementById('chatInput');
-    chatInput?.addEventListener('input', () => {
-      this.autoGrow(chatInput);
-      this._updateContextBudgetMeter();
+    // Chat Pane Collapse Toggle (Phase 2)
+    document.getElementById('btnToggleChatPane')?.addEventListener('click', () => this.toggleChatPane());
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        const ws = document.getElementById('workspaceView');
+        if (ws && ws.style.display !== 'none') {
+          e.preventDefault();
+          this.toggleChatPane();
+        }
+      }
     });
-    chatInput?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.sendChatMessage(); }
-    });
-    document.getElementById('chatSend')?.addEventListener('click', () => this.sendChatMessage());
-    document.getElementById('btnStop')?.addEventListener('click', () => this.stopGeneration());
-    document.getElementById('btnAutoFix')?.addEventListener('click', () => {
-      this.toggleComposerToolsMenu('ws', false);
-      this.triggerAutoFix();
-    });
-    document.getElementById('btnRetryGen')?.addEventListener('click', () => this.retryLastGeneration());
-    document.getElementById('btnWsPromptBuilder')?.addEventListener('click', (e) => this.openPromptBuilderModal(e.currentTarget));
-    document.getElementById('btnClearSelectedEl')?.addEventListener('click', () => this.preview.clearSelectedElement());
+
+    // Workspace composer events (#wsComposerDock) are handled directly by EditorComposer (React).
     document.getElementById('homeTokenRingBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       document.getElementById('homeTokenRingWrap')?.classList.toggle('is-open');
     });
-    document.getElementById('contextBudgetMeter')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      document.getElementById('contextBudgetWrap')?.classList.toggle('is-open');
-    });
 
-    // Stage Toolbar
+    // Stage Toolbar & Top-Bar Status Island
     document.getElementById('btnViewPreview')?.addEventListener('click', () => this.switchWorkspaceView('preview'));
     document.getElementById('btnViewFiles')?.addEventListener('click', () => this.switchWorkspaceView('files'));
     document.getElementById('btnViewDiff')?.addEventListener('click', () => this.switchWorkspaceView('diff'));
+    document.getElementById('btnViewInspector')?.addEventListener('click', () => this.switchWorkspaceView('inspector'));
+    document.getElementById('wsStatusIsland')?.addEventListener('click', (e) => {
+      const turnId = e.currentTarget?.dataset?.turnId || this._activeNormalizedTurnId || this._openActivityTurnId;
+      this.openActivityDrawer(turnId);
+    });
     document.getElementById('btnInspectPreview')?.addEventListener('click', () => {
       const active = this.preview.toggleInspectMode();
       this.showToast(active ? 'Inspect mode active — click an element in preview to edit or swap' : 'Inspect mode off');
@@ -5314,9 +7893,11 @@ export class WebForgeStudio {
     document.getElementById('btnNewTabPreview')?.addEventListener('click', () => this.preview.openInNewTab());
     document.getElementById('btnToggleDevtools')?.addEventListener('click', () => this.toggleDevtools());
 
-    // Element Tooltip
+    // Element Tooltip & AI-23 Inline Edit
+    document.getElementById('btnOpenInlineEdit')?.addEventListener('click', () => this.openInlineEditForSelectedElement());
     document.getElementById('btnTooltipSwapLibrary')?.addEventListener('click', (e) => {
       const sel = this.preview.selectedElement ? { ...this.preview.selectedElement } : null;
+      this.closeInlineEdit({ keepSelection: true });
       this.preview.tooltip?.classList.remove('visible');
       if (this.preview.inspectMode) this.preview.toggleInspectMode(false);
       this.sectionSwapModal.open({ inspectedElement: sel, triggerEl: e.currentTarget });
@@ -5457,6 +8038,10 @@ export class WebForgeStudio {
       d.addEventListener('click', (e) => {
         if (e.target === d) {
           if (d.id === 'appPromptModal') this.closeAppPromptModal(null);
+          else if (d.id === 'wfToolApprovalModal') {
+            if (typeof this._cancelPendingToolApproval === 'function') this._cancelPendingToolApproval();
+            else closeDialogFast(d);
+          }
           else closeDialogFast(d);
         }
       });
@@ -5468,5 +8053,630 @@ export class WebForgeStudio {
     });
     document.getElementById('btnAppPromptCancel')?.addEventListener('click', () => this.closeAppPromptModal(null));
     document.getElementById('btnAppPromptClose')?.addEventListener('click', () => this.closeAppPromptModal(null));
+  }
+
+  /* ═══════════════════════════════════════════════════════════════════
+     PHASE 8 — ADVANCED AGENT UX
+     AI-26 Project Memory · AI-21 Conversation Branches · AI-06/BT-05 Tool Approval
+     ═══════════════════════════════════════════════════════════════════ */
+
+  _getEffectiveCustomInstructions(proj) {
+    const base = String(proj?.customInstructions || '').trim();
+    const memoryBlock = formatMemoryForSystemPrompt(this._projectMemory || []);
+    if (base && memoryBlock) return `${base}\n\n${memoryBlock}`;
+    return base || memoryBlock;
+  }
+
+  _loadProjectMemory(projectId) {
+    if (!projectId) {
+      this._projectMemory = [];
+      this._memoryEditingId = '';
+      return;
+    }
+    const raw = safeStorageJsonGet(`wf_project_memory_${projectId}`, []);
+    this._projectMemory = normalizeMemoryItems(raw);
+    this._memoryEditingId = '';
+  }
+
+  _saveProjectMemory() {
+    if (!this.activeProjectId) return;
+    safeStorageSet(
+      `wf_project_memory_${this.activeProjectId}`,
+      JSON.stringify(this._projectMemory || []),
+      this.activeProjectId
+    );
+  }
+
+  openProjectMemoryPanel() {
+    if (window.innerWidth <= 900) {
+      this.mobilePane = 'stage';
+      this._updateMobilePaneUI();
+    }
+    this.switchWorkspaceView('inspector');
+    this._renderActivityDrawer();
+    setTimeout(() => {
+      const input = document.getElementById('wfMemoryTextInput');
+      if (input) {
+        input.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        input.focus();
+      }
+    }, 60);
+  }
+
+  _bindProjectMemoryInteractions(container) {
+    if (!container) return;
+
+    const catInput = container.querySelector('#wfMemoryCategory');
+    const catHost = container.querySelector('[data-memory-cat-host]');
+    if (catHost) {
+      const mountMemoryCatSelect = (currentCat) => {
+        window.WebForgeEditorShell?.mountLookSelect?.('inspector-memory-category', catHost, {
+          ariaLabel: 'Memory category',
+          options: MEMORY_CATEGORIES.map((c) => ({ value: c.id, label: c.label })),
+          value: currentCat || 'locked',
+          align: 'left',
+          widthClass: 'w-44',
+          onChange: (nextCat) => {
+            this._memorySelectedCategory = nextCat || 'locked';
+            if (catInput) catInput.value = this._memorySelectedCategory;
+            const catMeta = MEMORY_CATEGORIES.find((c) => c.id === this._memorySelectedCategory);
+            const input = container.querySelector('#wfMemoryTextInput');
+            if (input && catMeta) input.placeholder = catMeta.placeholder;
+            mountMemoryCatSelect(this._memorySelectedCategory);
+          },
+        });
+      };
+      mountMemoryCatSelect(this._memorySelectedCategory || catInput?.value || 'locked');
+    }
+
+    const addForm = container.querySelector('[data-memory-form="add"]');
+    if (addForm) {
+      addForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const cat = addForm.querySelector('[name="category"]')?.value || this._memorySelectedCategory || 'locked';
+        const input = addForm.querySelector('[name="text"]');
+        const text = String(input?.value || '').trim();
+        if (!text) {
+          input?.focus();
+          return;
+        }
+        const res = addMemoryItem(this._projectMemory, { category: cat, text });
+        if (res.ok) {
+          this._projectMemory = res.items;
+          this._memorySelectedCategory = cat;
+          this._saveProjectMemory();
+          this._updateContextBudgetMeter();
+          this._renderActivityDrawer();
+          this.showPromiseToast({ message: 'Saved to Project Memory', tone: 'success' });
+          setTimeout(() => document.getElementById('wfMemoryTextInput')?.focus(), 40);
+        }
+      });
+    }
+
+    const extractBtn = container.querySelector('[data-memory-action="extract-brief"]');
+    if (extractBtn) {
+      extractBtn.addEventListener('click', () => {
+        const briefMsg = (this.conversationHistory || []).find(
+          (m) => m.role === 'user' && typeof m.content === 'string' && m.content.trim().length > 40
+        );
+        const briefText = briefMsg?.content || '';
+        const extracted = extractMemoryFromBrief(briefText);
+        if (!extracted.length) {
+          this.showPromiseToast({ message: 'No structured brief constraints found yet', tone: 'info' });
+          return;
+        }
+        const existingLower = new Set((this._projectMemory || []).map((i) => i.text.toLowerCase()));
+        const prevItems = JSON.parse(JSON.stringify(this._projectMemory || []));
+        let addedCount = 0;
+        let next = [...(this._projectMemory || [])];
+        for (const item of extracted) {
+          if (existingLower.has(item.text.toLowerCase())) continue;
+          existingLower.add(item.text.toLowerCase());
+          next = [item, ...next];
+          addedCount += 1;
+        }
+        if (!addedCount) {
+          this.showPromiseToast({ message: 'Brief constraints are already in Project Memory', tone: 'info' });
+          return;
+        }
+        this._projectMemory = next;
+        this._saveProjectMemory();
+        this._updateContextBudgetMeter();
+        this._renderActivityDrawer();
+        this.showPromiseToast({
+          message: `Extracted ${addedCount} constraint${addedCount === 1 ? '' : 's'} from brief`,
+          tone: 'success',
+          actionLabel: 'Undo',
+          onAction: () => {
+            this._projectMemory = prevItems;
+            this._saveProjectMemory();
+            this._updateContextBudgetMeter();
+            this._renderActivityDrawer();
+            this.showPromiseToast({ message: 'Undid brief extraction', tone: 'info' });
+          },
+        });
+      });
+    }
+
+    container.querySelectorAll('[data-memory-action="toggle"]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const id = cb.dataset.memoryId;
+        const res = toggleMemoryItem(this._projectMemory, id, cb.checked);
+        if (res.ok) {
+          this._projectMemory = res.items;
+          this._saveProjectMemory();
+          this._updateContextBudgetMeter();
+          this._renderActivityDrawer();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-memory-action="edit"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._memoryEditingId = btn.dataset.memoryId || '';
+        this._renderActivityDrawer();
+        setTimeout(() => {
+          const editInput = document.querySelector(`[data-memory-edit-input="${this._memoryEditingId}"]`);
+          if (editInput) {
+            editInput.focus();
+            editInput.select();
+          }
+        }, 30);
+      });
+    });
+
+    container.querySelectorAll('[data-memory-action="cancel-edit"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._memoryEditingId = '';
+        this._renderActivityDrawer();
+      });
+    });
+
+    const commitEdit = (id) => {
+      const editInput = container.querySelector(`[data-memory-edit-input="${id}"]`);
+      const text = String(editInput?.value || '').trim();
+      if (!text) {
+        editInput?.focus();
+        return;
+      }
+      const res = updateMemoryItem(this._projectMemory, id, { text });
+      if (res.ok) {
+        this._projectMemory = res.items;
+        this._memoryEditingId = '';
+        this._saveProjectMemory();
+        this._updateContextBudgetMeter();
+        this._renderActivityDrawer();
+        this.showPromiseToast({ message: 'Updated memory rule', tone: 'success' });
+      }
+    };
+
+    container.querySelectorAll('[data-memory-action="save-edit"]').forEach((btn) => {
+      btn.addEventListener('click', () => commitEdit(btn.dataset.memoryId || ''));
+    });
+
+    container.querySelectorAll('[data-memory-edit-input]').forEach((input) => {
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitEdit(input.dataset.memoryEditInput || '');
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          this._memoryEditingId = '';
+          this._renderActivityDrawer();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-memory-action="remove"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.memoryId || '';
+        const prevItems = JSON.parse(JSON.stringify(this._projectMemory || []));
+        const res = removeMemoryItem(this._projectMemory, id);
+        if (!res.ok) return;
+        this._projectMemory = res.items;
+        if (this._memoryEditingId === id) this._memoryEditingId = '';
+        this._saveProjectMemory();
+        this._updateContextBudgetMeter();
+        this._renderActivityDrawer();
+        this.showPromiseToast({
+          message: 'Removed memory rule',
+          tone: 'info',
+          actionLabel: 'Undo',
+          onAction: () => {
+            this._projectMemory = prevItems;
+            this._saveProjectMemory();
+            this._updateContextBudgetMeter();
+            this._renderActivityDrawer();
+            this.showPromiseToast({ message: 'Restored memory rule', tone: 'success' });
+          },
+        });
+      });
+    });
+  }
+
+  _loadBranchState(projectId) {
+    const chatHtml = document.getElementById('chatMessages')?.innerHTML || '';
+    const fallback = {
+      vfs: this.VFS || {},
+      conversationHistory: this.conversationHistory || [],
+      chatUiHtml: chatHtml,
+    };
+    if (!projectId) {
+      this._branchState = createInitialBranchState(fallback);
+      return;
+    }
+    const raw = safeStorageJsonGet(`wf_branches_${projectId}`, null);
+    this._branchState = normalizeBranchState(raw, fallback);
+    // Keep active branch snapshot in sync with current disk state on open
+    this._branchState = saveActiveBranchSnapshot(this._branchState, fallback);
+  }
+
+  _saveBranchState() {
+    if (!this.activeProjectId || !this._branchState) return;
+    safeStorageSet(
+      `wf_branches_${this.activeProjectId}`,
+      JSON.stringify(this._branchState),
+      this.activeProjectId
+    );
+  }
+
+  _renderBranchBar() {
+    const slot = document.getElementById('wsBranchBarSlot');
+    if (!slot) return;
+    const branches = listConversationBranches(this._branchState);
+    if (branches.length <= 1) {
+      slot.innerHTML = '';
+      slot.classList.add('hidden');
+      return;
+    }
+    slot.innerHTML = renderBranchBar(branches, { compact: true });
+    slot.classList.remove('hidden');
+    this._bindBranchBarInteractions(slot);
+  }
+
+  _bindBranchBarInteractions(root) {
+    if (!root) return;
+    root.querySelectorAll('[data-branch-action="switch"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.branchId;
+        if (targetId) this.switchConversationBranchNow(targetId);
+      });
+    });
+    root.querySelectorAll('[data-branch-action="fork-current"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.forkConversationBranchNow();
+      });
+    });
+    root.querySelectorAll('[data-branch-action="delete"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.branchId;
+        if (targetId) this.deleteConversationBranchNow(targetId);
+      });
+    });
+  }
+
+  forkConversationBranchNow({ checkpointId = '', sourceTurnId = '', name = '' } = {}) {
+    if (!this.activeProjectId) return null;
+    if (this.isGenerating) {
+      this.showPromiseToast({ message: 'Wait for the active run to finish before forking', tone: 'info' });
+      return null;
+    }
+
+    const chatMsgs = document.getElementById('chatMessages');
+    const currentChatHtml = chatMsgs ? chatMsgs.innerHTML : '';
+    let resolvedCpId = String(checkpointId || '');
+    let resolvedCpLabel = '';
+    let forkVfs = JSON.parse(JSON.stringify(this.VFS || {}));
+    let switchedVfs = false;
+
+    if (resolvedCpId) {
+      const cp = getCheckpoint(this.activeProjectId, resolvedCpId);
+      if (cp?.files) {
+        forkVfs = JSON.parse(JSON.stringify(cp.files));
+        resolvedCpLabel = cp.label || 'Turn checkpoint';
+        switchedVfs = true;
+      }
+    }
+    if (!resolvedCpId) {
+      const anchor = this.saveManualCheckpointNow(name ? `Fork anchor: ${name}` : 'Branch anchor');
+      if (anchor) {
+        resolvedCpId = anchor.id;
+        resolvedCpLabel = anchor.label;
+      }
+    }
+
+    const res = forkConversationBranch(this._branchState, {
+      name,
+      checkpointId: resolvedCpId,
+      checkpointLabel: resolvedCpLabel,
+      vfs: forkVfs,
+      conversationHistory: this.conversationHistory || [],
+      chatUiHtml: currentChatHtml,
+      currentLiveVfs: this.VFS || {},
+      currentLiveHistory: this.conversationHistory || [],
+      currentLiveChatHtml: currentChatHtml,
+    });
+
+    this._branchState = res.state;
+    this._saveBranchState();
+
+    if (switchedVfs) {
+      this.VFS = JSON.parse(JSON.stringify(res.branch.vfsSnapshot || {}));
+      this._saveVFS();
+      this._ensureValidActiveFile();
+      this._renderFileTree();
+      this.preview.update(this.VFS);
+    }
+
+    this._renderBranchBar();
+    if (this.stageView === 'inspector') this._renderActivityDrawer();
+
+    const createdId = res.branch.id;
+    const prevId = res.previousBranchId;
+    const createdName = res.branch.name;
+    this.showPromiseToast({
+      message: `Forked branch “${createdName}”${sourceTurnId ? ' from turn' : ''}`,
+      tone: 'success',
+      actionLabel: 'Undo',
+      onAction: () => {
+        if (prevId) {
+          this.switchConversationBranchNow(prevId, { skipUndoToast: true });
+        }
+        const del = deleteConversationBranch(this._branchState, createdId);
+        if (del.ok) {
+          this._branchState = del.state;
+          this._saveBranchState();
+          this._renderBranchBar();
+          if (this.stageView === 'inspector') this._renderActivityDrawer();
+          this.showPromiseToast({ message: `Removed branch “${createdName}”`, tone: 'info' });
+        }
+      },
+    });
+    return res.branch;
+  }
+
+  switchConversationBranchNow(targetBranchId, { skipUndoToast = false } = {}) {
+    if (!this.activeProjectId || !targetBranchId) return false;
+    if (this.isGenerating) {
+      this.showPromiseToast({ message: 'Stop or wait for the current run before switching branches', tone: 'info' });
+      return false;
+    }
+
+    const chatMsgs = document.getElementById('chatMessages');
+    const currentChatHtml = chatMsgs ? chatMsgs.innerHTML : '';
+
+    const res = switchConversationBranch(this._branchState, targetBranchId, {
+      currentLiveVfs: this.VFS || {},
+      currentLiveHistory: this.conversationHistory || [],
+      currentLiveChatHtml: currentChatHtml,
+    });
+    if (!res.ok || !res.branch) return false;
+
+    this._branchState = res.state;
+    this._saveBranchState();
+
+    // Atomically restore VFS + conversation history + chat UI for the target branch
+    this.VFS = JSON.parse(JSON.stringify(res.branch.vfsSnapshot || {}));
+    this.draftFiles = {};
+    this.dirtyFiles.clear();
+    this._saveVFS();
+    this._ensureValidActiveFile();
+    this._renderFileTree();
+    this._updateUnsavedBar();
+    this.preview.update(this.VFS);
+
+    this.conversationHistory = JSON.parse(JSON.stringify(res.branch.conversationHistory || []));
+    if (chatMsgs) {
+      if (res.branch.chatUiHtml && res.branch.chatUiHtml.trim()) {
+        chatMsgs.innerHTML = res.branch.chatUiHtml;
+        this._normalizeSavedChatUI(chatMsgs);
+        this._bindChatMessageActions(chatMsgs);
+        this._workspaceStarters = [];
+      } else {
+        const proj = this._getActiveProject();
+        this._mountWorkspaceEmptyState(chatMsgs, proj);
+      }
+      this._safeCreateIcons(chatMsgs);
+      this._chatScrollCtrl?.scrollToBottom({ force: true, smooth: false });
+    }
+    this._saveChatHistory();
+    this._updateContextBudgetMeter();
+    this._renderBranchBar();
+    if (this.stageView === 'inspector') this._renderActivityDrawer();
+
+    if (!skipUndoToast) {
+      const prevId = res.previousBranchId;
+      const targetName = res.branch.name;
+      this.showPromiseToast({
+        message: `Switched to branch “${targetName}”`,
+        tone: 'info',
+        actionLabel: 'Undo',
+        onAction: () => {
+          this.switchConversationBranchNow(prevId, { skipUndoToast: true });
+        },
+      });
+    }
+    return true;
+  }
+
+  async deleteConversationBranchNow(branchId) {
+    const branches = listConversationBranches(this._branchState);
+    const target = branches.find((b) => b.id === branchId);
+    if (!target || target.isMain) {
+      this.showPromiseToast({ message: 'The main branch cannot be deleted', tone: 'info' });
+      return false;
+    }
+
+    const ok = await this.requestToolApproval({
+      title: `Delete branch “${target.name}”`,
+      toolName: 'Branch Manager',
+      riskLevel: 'destructive',
+      summary: 'Permanently delete this conversation branch and its isolated file snapshot.',
+      input: {
+        branch: target.name,
+        contents: `${target.fileCount} files · ${target.messageCount} messages`,
+      },
+      impactItems: [
+        `Removes branch “${target.name}” (${target.fileCount} files, ${target.messageCount} messages)`,
+        'Your main branch and saved checkpoints remain untouched',
+      ],
+      confirmLabel: 'Hold to delete',
+      cancelLabel: 'Cancel',
+    });
+    if (!ok) return false;
+
+    const wasActive = target.isActive;
+    const del = deleteConversationBranch(this._branchState, branchId);
+    if (!del.ok) {
+      this.showPromiseToast({ message: del.reason || 'Could not delete branch', tone: 'error' });
+      return false;
+    }
+
+    this._branchState = del.state;
+    this._saveBranchState();
+
+    if (wasActive) {
+      const nextActive = this._branchState.branches.find((b) => b.id === this._branchState.activeBranchId);
+      if (nextActive) {
+        this.VFS = JSON.parse(JSON.stringify(nextActive.vfsSnapshot || {}));
+        this.draftFiles = {};
+        this.dirtyFiles.clear();
+        this._saveVFS();
+        this._ensureValidActiveFile();
+        this._renderFileTree();
+        this._updateUnsavedBar();
+        this.preview.update(this.VFS);
+        this.conversationHistory = JSON.parse(JSON.stringify(nextActive.conversationHistory || []));
+        const chatMsgs = document.getElementById('chatMessages');
+        if (chatMsgs) {
+          if (nextActive.chatUiHtml && nextActive.chatUiHtml.trim()) {
+            chatMsgs.innerHTML = nextActive.chatUiHtml;
+            this._normalizeSavedChatUI(chatMsgs);
+            this._bindChatMessageActions(chatMsgs);
+          } else {
+            this._mountWorkspaceEmptyState(chatMsgs, this._getActiveProject());
+          }
+          this._safeCreateIcons(chatMsgs);
+        }
+        this._saveChatHistory();
+      }
+    }
+
+    this._renderBranchBar();
+    if (this.stageView === 'inspector') this._renderActivityDrawer();
+    this.showPromiseToast({ message: `Deleted branch “${target.name}”`, tone: 'success' });
+    return true;
+  }
+
+  requestToolApproval(options = {}) {
+    const modal = document.getElementById('wfToolApprovalModal');
+    const slot = document.getElementById('wfToolApprovalSlot');
+    if (!modal || !slot) return Promise.resolve(false);
+
+    if (!this._alwaysApprovedTools) {
+      this._alwaysApprovedTools = new Set();
+    }
+
+    const baseSpec = createToolApprovalSpec(options);
+    const spec = {
+      ...baseSpec,
+      tool: options.tool || baseSpec.toolName,
+      destructive:
+        typeof options.destructive === 'boolean'
+          ? options.destructive
+          : baseSpec.riskLevel === 'destructive' || baseSpec.riskLevel === 'high',
+      input: options.input,
+      reason: options.reason || baseSpec.summary,
+    };
+    const toolSlug = String(spec.tool || spec.toolName || 'workspace_action')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+    if (!spec.destructive && toolSlug && this._alwaysApprovedTools.has(toolSlug)) {
+      return Promise.resolve(true);
+    }
+
+    if (typeof this._cancelPendingToolApproval === 'function') {
+      this._cancelPendingToolApproval();
+    }
+
+    const shell = window.WebForgeEditorShell;
+    const useKokonut = Boolean(shell && typeof shell.mountToolApproval === 'function');
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        if (typeof this._activeHoldDestroy === 'function') {
+          this._activeHoldDestroy();
+          this._activeHoldDestroy = null;
+        }
+        if (useKokonut) {
+          shell.unmountToolApproval?.();
+        }
+        this._cancelPendingToolApproval = null;
+        modal.removeEventListener('cancel', onCancelEvent);
+        modal.removeEventListener('close', onCloseEvent);
+      };
+
+      const finish = (approved) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (modal.open) closeDialogFast(modal);
+        resolve(Boolean(approved));
+      };
+
+      const onCancelEvent = (e) => {
+        e.preventDefault();
+        finish(false);
+      };
+      const onCloseEvent = () => {
+        finish(false);
+      };
+
+      this._cancelPendingToolApproval = () => finish(false);
+      modal.addEventListener('cancel', onCancelEvent);
+      modal.addEventListener('close', onCloseEvent);
+
+      if (useKokonut) {
+        slot.innerHTML = '';
+        shell.mountToolApproval(slot, {
+          spec,
+          onRespond: (approved, always, slug) => {
+            if (approved && always && !spec.destructive && slug) {
+              this._alwaysApprovedTools.add(slug);
+            }
+            finish(approved);
+          },
+        });
+        openDialogWithOrigin(modal);
+        setTimeout(() => {
+          const focusTarget =
+            slot.querySelector('button[aria-label*="Hold"]') ||
+            slot.querySelector('button:last-of-type');
+          focusTarget?.focus();
+        }, 40);
+      } else {
+        slot.innerHTML = renderToolApprovalCard(baseSpec, { inline: false });
+        const holdBtn = slot.querySelector('#btnToolApprovalHold');
+        const statusEl = slot.querySelector(`[data-hold-status="${baseSpec.id}"]`);
+        const cancelBtn = slot.querySelector('[data-approval-action="cancel"]');
+
+        cancelBtn?.addEventListener('click', () => finish(false));
+
+        if (holdBtn) {
+          const ctrl = attachHoldToConfirm(holdBtn, {
+            durationMs: baseSpec.holdDurationMs,
+            statusEl,
+            onConfirm: () => finish(true),
+          });
+          this._activeHoldDestroy = () => ctrl?.destroy?.();
+        }
+
+        openDialogWithOrigin(modal);
+        setTimeout(() => holdBtn?.focus(), 40);
+      }
+    });
   }
 }

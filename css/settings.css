@@ -364,6 +364,10 @@
   margin: 0 auto;
 }
 
+.st-content-inner.st-content-wide {
+  max-width: 1080px;
+}
+
 /* ── Page Header & Body ── */
 .st-page {
   display: flex;
@@ -605,6 +609,75 @@
   width: 120px;
   text-align: right;
   font-family: var(--md-font-mono);
+}
+
+.st-thinking-wrap,
+.st-budget-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.st-thinking-slider {
+  width: 280px;
+  max-width: 100%;
+  accent-color: var(--md-primary);
+  cursor: pointer;
+}
+
+.st-thinking-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.st-segment-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--st-radius-control);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container);
+}
+
+.st-segment-btn {
+  border: none;
+  background: transparent;
+  color: var(--md-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.st-segment-btn:hover {
+  color: var(--md-text);
+  background: var(--md-surface-container-high);
+}
+
+.st-segment-btn.is-active {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-weight: 600;
+}
+
+.st-budget-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-budget-custom.is-hidden {
+  display: none;
+}
+
+.st-budget-unit {
+  font-size: 12px;
+  color: var(--md-text-muted);
 }
 
 .st-textarea {
@@ -858,7 +931,12 @@
 .st-check-status {
   font-size: 12px;
   font-weight: 500;
-  margin-top: 4px;
+  margin-top: 2px;
+  line-height: 1.4;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .st-check-status.ok {
@@ -874,19 +952,23 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+  min-width: 0;
+  max-width: 360px;
 }
 
 .st-inline-controls {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
 }
 
 .st-control-subrow {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   width: 100%;
 }
 
@@ -1662,8 +1744,10 @@
 .st-endpoint-presets {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 6px;
+  max-width: 100%;
   font-size: 12px;
   color: var(--md-text-dim);
 }
