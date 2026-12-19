@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="css/settings.css">
   <link rel="stylesheet" href="css/chat-ux.css">
   <link rel="stylesheet" href="css/workspace-corporate.css">
-  <link rel="stylesheet" href="dist/editor/editor-ui.css">
+  <link rel="stylesheet" href="/dist/editor/editor-ui.css" id="wfEditorStylesheet">
   <script src="vendor/preview-kit/lucide.min.js"></script>
   <link rel="icon" type="image/jpeg" href="/assets/brand/webforge-logo.jpg">
   <link rel="apple-touch-icon" href="/assets/brand/webforge-logo.jpg">
@@ -1413,7 +1413,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <div id="wfPromiseToastRoot" aria-live="polite"></div>
 
-  <script type="module" src="dist/editor/editor.js"></script>
+  <script type="module" src="/dist/editor/editor.js" onerror="if(!this.dataset.retried){this.dataset.retried='1';const s=document.createElement('script');s.type='module';s.src='/dist/editor/editor.js?r='+Date.now();document.body.appendChild(s);}"></script>
   <script type="module" src="js/main.mjs"></script>
 </body>
 </html>

@@ -54,6 +54,7 @@ import { normalizeComponentRecord, applyNormalizationAutoFix } from '../js/modul
 import { buildInteractivePreviewSrcdoc } from '../js/modules/ui-preview-builder.mjs';
 import { createDiskStorageStore } from '../storage/disk-store.mjs';
 import { handleServerEsbuildCompile } from '../stacks/react-sandbox/server-compiler.mjs';
+import { ensureEditorBundle, getEditorBundleStatus } from './editor-bundle.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -153,6 +154,7 @@ const server = http.createServer(async (req, res) => {
         esbuildV2: true,
         previewKit: kit.ok,
         watermelonRuntime: kit.watermelonRuntimeReady,
+        editorBundle: getEditorBundleStatus(root).ok,
         version: '2.0',
       });
     }
@@ -837,6 +839,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Auto-build editor bundle on-demand if /dist/editor/* is missing or empty
+    if (pathname.startsWith('/dist/editor/') && !fs.existsSync(filePath)) {
+      const rebuild = await ensureEditorBundle(root);
+      if (!rebuild.ok) {
+        console.warn(`[serve] On-demand editor bundle build failed: ${rebuild.error || rebuild.reason}`);
+      }
+    }
+
     // Fallback for root-relative Watermelon runtime media assets (/content/*, /brand/*, /products/*)
     if (!fs.existsSync(filePath) && /^\/(content|brand|products)\//.test(pathname)) {
       const wmAssetPath = safeJoin(`/vendor/watermelon-runtime${pathname}`);
@@ -872,6 +882,12 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 500, { error: err?.message || 'Internal server error' });
   }
 });
+
+const startupBundle = await ensureEditorBundle(root);
+if (!startupBundle.ok) {
+  console.warn(`[serve] Warning: dist/editor bundle is not ready (${startupBundle.error || startupBundle.reason}).`);
+  console.warn('[serve] Run `npm install && npm run build:editor` to enable the full editor & Settings UI.');
+}
 
 server.listen(port, '0.0.0.0', () => {
   console.log(`WebForge serving ${root}`);

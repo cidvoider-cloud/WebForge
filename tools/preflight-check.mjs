@@ -23,6 +23,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import { getEditorBundleStatus, ensureEditorBundle } from './editor-bundle.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT_DIR = path.resolve(__dirname, '..');
@@ -388,6 +389,61 @@ export function checkAndRepairAppDependencies(rootDir, {
     fixed,
     errors,
   };
+}
+
+/**
+ * 2b) Checks compiled React/Kokonut Editor UI bundle (dist/editor/editor.js & editor-ui.css)
+ *     and automatically builds it if missing, empty, or older than source files.
+ */
+export async function checkAndRepairEditorBundle(rootDir, {
+  repair = true,
+  log = () => {},
+} = {}) {
+  const errors = [];
+  const fixed = [];
+  const status = getEditorBundleStatus(rootDir);
+
+  if (status.ok) {
+    return { ok: true, built: false, status, fixed, errors };
+  }
+
+  const issue = status.missing.length > 0
+    ? `missing (${status.missing.join(', ')})`
+    : status.empty.length > 0
+      ? `empty (${status.empty.join(', ')})`
+      : 'out of date';
+
+  if (repair) {
+    log(`  [FIX] Editor UI bundle is ${issue}. Running local build...`);
+    const res = await ensureEditorBundle(rootDir, { force: false, log });
+    if (res.ok) {
+      fixed.push('Built dist/editor bundle (editor-ui.css, editor.js, gallery.js)');
+      return { ok: true, built: true, status: res.status, fixed, errors };
+    }
+    errors.push(
+      makeError({
+        code: 'ERR_EDITOR_BUNDLE_BUILD',
+        category: 'Editor UI Bundle',
+        title: 'Failed to build WebForge Editor UI bundle (dist/editor)',
+        detail: res.error || `Bundle remains ${issue}.`,
+        attemptedFix: 'Ran cross-platform Tailwind v4 + esbuild editor bundle build automatically.',
+        howToFix: 'Run `npm install` and then `npm run build:editor` inside the WebForge folder.',
+      })
+    );
+    return { ok: false, built: false, status: res.status, fixed, errors };
+  }
+
+  errors.push(
+    makeError({
+      code: 'ERR_EDITOR_BUNDLE_MISSING',
+      category: 'Editor UI Bundle',
+      title: `WebForge Editor UI bundle is ${issue}`,
+      detail: 'Missing or stale files under dist/editor/ cause blank chat controls and Model Provider settings.',
+      attemptedFix: 'Check-only mode (auto-build skipped).',
+      howToFix: 'Run `npm run build:editor` or `node tools/preflight-check.mjs --repair`.',
+    })
+  );
+  return { ok: false, built: false, status, fixed, errors };
 }
 
 /**
@@ -857,6 +913,9 @@ export function formatPreflightReport(report) {
   lines.push('==========================================================');
   lines.push(`  App & UI Files        : ${report.coreFiles.ok ? 'OK' : 'ERROR'} (${report.coreFiles.checkedCount} checked)`);
   lines.push(`  Node & Dependencies   : ${report.dependencies.ok ? 'OK' : 'ERROR'} (Node v${report.dependencies.nodeVersion}, ${report.dependencies.declaredCount} npm deps)`);
+  if (report.editorBundle) {
+    lines.push(`  Editor UI Bundle      : ${report.editorBundle.ok ? 'OK' : 'ERROR'} (dist/editor/editor.js & editor-ui.css)`);
+  }
   lines.push(`  UI Preview Kit        : ${report.previewKit.ok ? 'OK' : 'ERROR'} (${report.previewKit.checkedAssets} SHA-256 verified runtime assets)`);
   lines.push(`  Watermelon UI Library : ${report.watermelon.ok ? 'OK' : 'ERROR'} (${report.watermelon.verifiedCount}/${report.watermelon.indexCount} verified, runtime ${report.watermelon.runtimeOk ? 'ready' : 'incomplete'})`);
   lines.push(`  Internet Connectivity : ${report.network.online ? 'ONLINE' : 'OFFLINE (local studio still works)'}`);
@@ -924,25 +983,29 @@ export async function runPreflight({
   runCommand = spawnSync,
   log = () => {},
 } = {}) {
-  log('  [1/5] Checking core WebForge app, CSS & UI files...');
+  log('  [1/6] Checking core WebForge app, CSS & UI files...');
   const coreFiles = checkCoreAppFiles(rootDir);
 
-  log('  [2/5] Checking Node.js & package dependencies...');
+  log('  [2/6] Checking Node.js & package dependencies...');
   const dependencies = checkAndRepairAppDependencies(rootDir, { repair, runCommand });
 
-  log('  [3/5] Checking UI Preview Kit runtime (Tailwind v4, React, Babel, Lucide)...');
+  log('  [3/6] Checking Editor UI bundle (dist/editor/editor.js & editor-ui.css)...');
+  const editorBundle = await checkAndRepairEditorBundle(rootDir, { repair, log });
+
+  log('  [4/6] Checking UI Preview Kit runtime (Tailwind v4, React, Babel, Lucide)...');
   const previewKit = await checkAndRepairPreviewKit(rootDir, { repair, fetchImpl, log });
 
-  log('  [4/5] Checking Watermelon UI library catalog & live runtime (849 items)...');
+  log('  [5/6] Checking Watermelon UI library catalog & live runtime (849 items)...');
   const watermelon = checkAndRepairWatermelonLibrary(rootDir, { repair, runCommand, log });
 
-  log('  [5/5] Checking internet connectivity (Fonts & Web Search)...');
+  log('  [6/6] Checking internet connectivity (Fonts & Web Search)...');
   const network = skipNetwork
     ? { online: false, warning: null }
     : await checkOptionalNetwork({ fetchImpl });
 
   const fixed = [
     ...dependencies.fixed,
+    ...editorBundle.fixed,
     ...previewKit.fixed,
     ...watermelon.fixed,
   ];
@@ -954,6 +1017,7 @@ export async function runPreflight({
   const errors = [
     ...coreFiles.errors,
     ...dependencies.errors,
+    ...editorBundle.errors,
     ...previewKit.errors,
     ...watermelon.errors,
   ];
@@ -962,6 +1026,7 @@ export async function runPreflight({
     ok: errors.length === 0,
     coreFiles,
     dependencies,
+    editorBundle,
     previewKit,
     watermelon,
     network,

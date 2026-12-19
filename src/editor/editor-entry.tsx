@@ -2149,7 +2149,14 @@ const controller = new EditorShellController();
 declare global {
   interface Window {
     WebForgeEditorShell?: EditorShellController;
+    studio?: StudioBridgeLike & { _editorShellState?: unknown };
   }
 }
 
 window.WebForgeEditorShell = controller;
+if (window.studio?._editorShellState) {
+  controller.mount(window.studio);
+}
+window.dispatchEvent(
+  new CustomEvent("wf-editor-shell-ready", { detail: controller })
+);

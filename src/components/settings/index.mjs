@@ -434,21 +434,86 @@ export class SettingsController {
       contentInnerEl.classList.toggle('st-content-wide', this.activePage === 'model-provider');
     }
 
+    const mountReactSettingsPage = (host, mountFn, pageLabel) => {
+      if (!host) return;
+      if (typeof mountFn === 'function') {
+        mountFn();
+        return;
+      }
+      host.innerHTML = `
+        <div class="rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] ring-1 ring-black/[0.08] dark:ring-white/[0.08] p-6 max-w-xl">
+          <div class="text-sm font-medium text-zinc-900 dark:text-zinc-100">Loading ${escapeHtml(pageLabel)}…</div>
+          <p class="mt-1.5 text-xs text-zinc-600 dark:text-zinc-400">
+            The editor UI bundle is still starting up. If this takes more than a moment, click Retry or run <code class="font-mono">npm run build:editor</code>.
+          </p>
+          <div class="mt-4 flex items-center gap-2">
+            <button type="button" class="st-btn st-btn-primary" data-st-retry-editor-bundle="1">Retry</button>
+          </div>
+        </div>
+      `;
+      const retryBtn = host.querySelector('[data-st-retry-editor-bundle]');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', () => {
+          retryBtn.setAttribute('disabled', 'disabled');
+          retryBtn.textContent = 'Loading…';
+          const cssLink = document.getElementById('wfEditorStylesheet');
+          if (cssLink && cssLink.getAttribute('href')) {
+            cssLink.setAttribute('href', `/dist/editor/editor-ui.css?r=${Date.now()}`);
+          }
+          import(`/dist/editor/editor.js?r=${Date.now()}`)
+            .then(() => {
+              this.render();
+            })
+            .catch(() => {
+              retryBtn.removeAttribute('disabled');
+              retryBtn.textContent = 'Retry';
+              const msg = host.querySelector('p');
+              if (msg) {
+                msg.textContent = 'Could not load /dist/editor/editor.js. Verify the server is running and dist/editor is built (npm run build:editor).';
+              }
+            });
+        });
+      }
+      if (!this._waitingForEditorShell) {
+        this._waitingForEditorShell = true;
+        window.addEventListener('wf-editor-shell-ready', () => {
+          this._waitingForEditorShell = false;
+          if (this.activePage === 'model-provider' || this.activePage === 'default-models') {
+            this.render();
+          }
+        }, { once: true });
+      }
+    };
+
     if (this.activePage === 'model-provider') {
       const mpHost = this.container.querySelector('#stModelProviderRoot');
-      window.WebForgeEditorShell?.mountModelProviderPage?.(mpHost, this.studio, {
-        selectedProviderId: this.selectedProviderId,
-        onSelectProvider: (id) => {
-          this.selectedProviderId = id;
-        },
-      });
+      const shell = window.WebForgeEditorShell;
+      mountReactSettingsPage(
+        mpHost,
+        shell?.mountModelProviderPage
+          ? () => shell.mountModelProviderPage(mpHost, this.studio, {
+              selectedProviderId: this.selectedProviderId,
+              onSelectProvider: (id) => {
+                this.selectedProviderId = id;
+              },
+            })
+          : null,
+        'Model provider'
+      );
     } else {
       window.WebForgeEditorShell?.unmountModelProviderPage?.();
     }
 
     if (this.activePage === 'default-models') {
       const dmHost = this.container.querySelector('#stDefaultModelsRoot');
-      window.WebForgeEditorShell?.mountDefaultModelsPage?.(dmHost, this.studio);
+      const shell = window.WebForgeEditorShell;
+      mountReactSettingsPage(
+        dmHost,
+        shell?.mountDefaultModelsPage
+          ? () => shell.mountDefaultModelsPage(dmHost, this.studio)
+          : null,
+        'Default models'
+      );
     } else {
       window.WebForgeEditorShell?.unmountDefaultModelsPage?.();
     }

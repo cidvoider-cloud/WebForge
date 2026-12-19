@@ -504,7 +504,27 @@ export class WebForgeStudio {
       diffBaselineOptions: [{ value: 'latest', label: 'Starter Boilerplate' }],
       providerPresets: PROVIDER_PRESETS,
     };
-    window.WebForgeEditorShell?.mount?.(this);
+    if (window.WebForgeEditorShell?.mount) {
+      window.WebForgeEditorShell.mount(this);
+    } else if (!this._editorShellReadyListenerBound) {
+      this._editorShellReadyListenerBound = true;
+      window.addEventListener('wf-editor-shell-ready', () => {
+        window.WebForgeEditorShell?.mount?.(this);
+        const proj = this._getActiveProject?.();
+        const chatMsgs = document.getElementById('chatMessages');
+        if (proj && chatMsgs && (!proj.messages || proj.messages.length === 0)) {
+          this._mountWorkspaceEmptyState(chatMsgs, proj);
+        }
+        if (
+          this.settingsView &&
+          (this.settingsView.activePage === 'model-provider' ||
+            this.settingsView.activePage === 'default-models')
+        ) {
+          this.settingsView.render();
+        }
+        this._syncEditorShell();
+      });
+    }
 
     this.showHomeView();
     this.settingsView.init();
