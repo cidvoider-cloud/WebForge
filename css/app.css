@@ -115,7 +115,39 @@
   --wf-seg-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.10);
   --wf-switch-off-bg: rgba(255, 255, 255, 0.16);
   --wf-switch-knob: #FFFFFF;
-  --wf-switch-knob-on: #09090B;
+  --wf-switch-knob-on: #FFFFFF;
+
+  /* Models-Reference Parity Tokens (Build / Preferences / System Settings) */
+  --wf-ref-surface: #18181B;
+  --wf-ref-surface-inset: rgba(9, 9, 11, 0.4);
+  --wf-ref-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --wf-ref-divider: rgba(255, 255, 255, 0.10);
+  --wf-ref-divider-soft: rgba(255, 255, 255, 0.05);
+  --wf-ref-pill-bg: rgba(255, 255, 255, 0.05);
+  --wf-ref-pill-bg-hover: rgba(255, 255, 255, 0.10);
+  --wf-ref-seg-active-bg: #3F3F46;
+  --wf-ref-seg-active-text: #FFFFFF;
+  --wf-ref-seg-active-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --wf-ref-rail-seg-active-bg: #27272A;
+  --wf-ref-rail-seg-active-shadow: none;
+  --wf-ref-row-active-bg: rgba(255, 255, 255, 0.10);
+  --wf-ref-row-active-text: #F4F4F5;
+  --wf-ref-row-active-shadow: none;
+  --wf-ref-icon-bg: rgba(255, 255, 255, 0.05);
+  --wf-ref-icon-text: #A1A1AA;
+  --wf-ref-icon-shadow: none;
+  --wf-ref-switch-on: #10B981;
+  --wf-ref-switch-off: #3F3F46;
+  --wf-ref-switch-knob: #FFFFFF;
+  --wf-ref-radius-card: 14px;
+  --wf-ref-radius-control: 7px;
+  --wf-ref-title-weight: 500;
+  --wf-ref-label-weight: 500;
+  --wf-ref-eyebrow-weight: 500;
+  --wf-ref-text-primary: #F4F4F5;
+  --wf-ref-text-secondary: #A1A1AA;
+  --wf-ref-text-muted: #71717A;
+  --wf-ref-focus-ring: rgba(161, 161, 170, 0.50);
 
   /* Theme Preview Swatch Tokens (used by Settings Appearance cards) */
   --wf-swatch-light-bg: #FAFAFA;
@@ -221,6 +253,38 @@
   --wf-switch-off-bg: rgba(15, 23, 42, 0.20);
   --wf-switch-knob: #FFFFFF;
   --wf-switch-knob-on: #FFFFFF;
+
+  /* Models-Reference Parity Tokens (Build / Preferences / System Settings) */
+  --wf-ref-surface: #FFFFFF;
+  --wf-ref-surface-inset: rgba(248, 250, 252, 0.85);
+  --wf-ref-card-shadow: 0 0 0 1px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.06), 0 6px 18px -8px rgba(15, 23, 42, 0.08);
+  --wf-ref-divider: rgba(226, 232, 240, 0.80);
+  --wf-ref-divider-soft: rgba(226, 232, 240, 0.80);
+  --wf-ref-pill-bg: rgba(226, 232, 240, 0.75);
+  --wf-ref-pill-bg-hover: rgba(203, 213, 225, 0.75);
+  --wf-ref-seg-active-bg: #FFFFFF;
+  --wf-ref-seg-active-text: #172554;
+  --wf-ref-seg-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.10);
+  --wf-ref-rail-seg-active-bg: #FFFFFF;
+  --wf-ref-rail-seg-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.10);
+  --wf-ref-row-active-bg: rgba(23, 37, 84, 0.08);
+  --wf-ref-row-active-text: #172554;
+  --wf-ref-row-active-shadow: inset 0 0 0 1px rgba(23, 37, 84, 0.15);
+  --wf-ref-icon-bg: #F1F5F9;
+  --wf-ref-icon-text: #475569;
+  --wf-ref-icon-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --wf-ref-switch-on: #10B981;
+  --wf-ref-switch-off: #CBD5E1;
+  --wf-ref-switch-knob: #FFFFFF;
+  --wf-ref-radius-card: 14px;
+  --wf-ref-radius-control: 7px;
+  --wf-ref-title-weight: 600;
+  --wf-ref-label-weight: 600;
+  --wf-ref-eyebrow-weight: 600;
+  --wf-ref-text-primary: #0F172A;
+  --wf-ref-text-secondary: #475569;
+  --wf-ref-text-muted: #64748B;
+  --wf-ref-focus-ring: rgba(59, 130, 246, 0.40);
 }
 
 /* ── Reset & Base ── */
@@ -6957,13 +7021,13 @@ dialog.palette-dialog[open] {
 }
 
 .toast-check-ring {
-  stroke: #34D399;
+  stroke: var(--md-success);
   stroke-width: 1.5;
   stroke-opacity: 0.4;
 }
 
 .toast-check-path {
-  stroke: #34D399;
+  stroke: var(--md-success);
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;

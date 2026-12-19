@@ -431,7 +431,21 @@ export class SettingsController {
 
     const contentInnerEl = this.container.querySelector('#stContentInner');
     if (contentInnerEl) {
-      contentInnerEl.classList.toggle('st-content-wide', this.activePage === 'model-provider');
+      contentInnerEl.classList.toggle(
+        'st-content-wide',
+        this.activePage === 'model-provider' || this.activePage === 'skills'
+      );
+      const isRefParityPage = new Set([
+        'agent',
+        'skills',
+        'system-instructions',
+        'general',
+        'appearance',
+        'keyboard-shortcuts',
+        'data',
+        'about',
+      ]).has(this.activePage);
+      contentInnerEl.classList.toggle('st-match-models', isRefParityPage);
     }
 
     const mountReactSettingsPage = (host, mountFn, pageLabel) => {
@@ -801,26 +815,42 @@ export class SettingsController {
 
     const renderGroupList = (label, list) =>
       list.length
-        ? `<div class="st-list-group-label"><span>${escapeHtml(label)}</span><span class="st-list-group-count">${list.length}</span></div>` +
-          list
-            .map((s) =>
-              ListItem({
-                logoHtml: escapeHtml((s.icon || s.name.slice(0, 2)).slice(0, 2).toUpperCase()),
-                label: s.name,
-                active: s.id === selected?.id,
-                statusDot: Boolean(s.enabled),
-                dataAttrs: { 'data-st-skill-select': s.id },
-              })
-            )
-            .join('')
+        ? `<div class="st-md-group">
+            <div class="st-md-group-label"><span>${escapeHtml(label)}</span><span class="st-md-group-count">${list.length}</span></div>
+            <div class="st-md-group-items">
+              ${list
+                .map((s) => {
+                  const isActive = s.id === selected?.id;
+                  const code = escapeHtml((s.icon || s.name.slice(0, 2)).slice(0, 2).toUpperCase());
+                  return `
+                    <button
+                      type="button"
+                      class="st-md-item ${isActive ? 'active' : ''}"
+                      role="option"
+                      aria-selected="${isActive ? 'true' : 'false'}"
+                      data-st-skill-select="${escapeHtml(s.id)}"
+                    >
+                      <span class="st-md-item-logo" aria-hidden="true">${code}</span>
+                      <span class="st-md-item-label truncate">${escapeHtml(s.name)}</span>
+                      ${s.enabled ? '<span class="st-md-status-dot" title="Active" aria-label="Active"></span>' : ''}
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>`
         : '';
 
+    const hasSkillQuery = Boolean(String(this.skillListSearch || '').trim());
     const listItemsHtml =
       renderGroupList('Active', activeSkills) + renderGroupList('Available', availableSkills) ||
-      `<div class="st-nav-empty">No matching skills</div>`;
+      `<div class="st-md-empty">
+        <p>No matching skills</p>
+        ${hasSkillQuery || this.skillListFilter !== 'all' ? '<button type="button" class="st-md-reset-btn" id="btnStResetSkillsFilters">Reset filters</button>' : ''}
+      </div>`;
 
     const skillFiltersHtml = `
-      <div class="st-pill-seg-group st-pill-seg-full" role="group" aria-label="Filter skills">
+      <div class="st-md-filter-bar" role="group" aria-label="Filter skills">
         ${[
           { id: 'all', label: 'All' },
           { id: 'active', label: 'Active' },
@@ -830,7 +860,7 @@ export class SettingsController {
             (tab) => `
           <button
             type="button"
-            class="st-pill-seg-btn ${this.skillListFilter === tab.id ? 'is-active' : ''}"
+            class="st-md-filter-btn ${this.skillListFilter === tab.id ? 'is-active' : ''}"
             data-st-skill-filter="${tab.id}"
             aria-pressed="${this.skillListFilter === tab.id ? 'true' : 'false'}"
           >${tab.label}</button>
@@ -845,23 +875,49 @@ export class SettingsController {
       value: selected?.id || '',
       open: this.openLookSelectId === 'stSkillMobileSelect',
       ariaLabel: 'Select skill',
-      align: 'left',
-      widthClass: 'st-look-select-full',
+      align: 'right',
+      widthClass: 'st-look-select-wide',
       options: allSkills.map((s) => ({
         value: s.id,
         label: s.enabled ? `${s.name} · Active` : s.name,
       })),
     });
 
-    const listPaneHtml = ListPane({
-      id: 'stSkillsListPane',
-      searchId: 'stSkillsSearch',
-      searchPlaceholder: 'Search skills…',
-      searchValue: this.skillListSearch,
-      headerControlsHtml: skillFiltersHtml,
-      itemsHtml: listItemsHtml,
-      mobileDropdownHtml,
-    });
+    const skillsDirectoryHtml = `
+      <div class="st-md-mobile-picker">
+        <span class="st-md-mobile-label">Skill</span>
+        ${mobileDropdownHtml}
+      </div>
+      <aside class="st-md-rail" id="stSkillsListPane" aria-label="Skills directory">
+        <div class="st-md-rail-head">
+          <div class="st-search-wrap">
+            <i data-lucide="search" aria-hidden="true"></i>
+            <input
+              type="search"
+              id="stSkillsSearch"
+              class="st-input st-search-input"
+              placeholder="Search skills..."
+              value="${escapeHtml(this.skillListSearch)}"
+              autocomplete="off"
+              aria-label="Search skills"
+            >
+            <button
+              type="button"
+              class="st-search-clear ${hasSkillQuery ? '' : 'hidden'}"
+              id="btnStSkillsSearchClear"
+              aria-label="Clear skills search"
+              title="Clear search"
+            >
+              <i data-lucide="x"></i>
+            </button>
+          </div>
+          ${skillFiltersHtml}
+        </div>
+        <div class="st-md-rail-scroll st-list-scroll" role="listbox" aria-label="Skills">
+          ${listItemsHtml}
+        </div>
+      </aside>
+    `;
 
     // Header actions ("Disable all" when any skills are active + "Add skill" menu)
     const disableAllBtnHtml = activeCount > 0
@@ -1035,12 +1091,21 @@ export class SettingsController {
       title: 'Skills',
       subtitle: activeCount > 0
         ? `${activeCount} of ${allSkills.length} active · Appended to build prompts when enabled.`
-        : `${allSkills.length} available · Select a skill on the left to edit or enable it.`,
+        : `${allSkills.length} available · Select a skill to edit or enable it.`,
       headerActionHtml: addSkillMenuHtml,
-      bodyHtml: `${addPanelHtml}${selectedCard}${activeSummaryCard}`,
+      bodyHtml: `
+        <div class="st-md-grid">
+          ${skillsDirectoryHtml}
+          <div class="st-md-detail">
+            ${addPanelHtml}
+            ${selectedCard}
+            ${activeSummaryCard}
+          </div>
+        </div>
+      `,
     });
 
-    return { listPaneHtml, contentHtml };
+    return { listPaneHtml: '', contentHtml };
   }
 
   // ── PAGE 6: SYSTEM INSTRUCTIONS ──
@@ -1926,6 +1991,16 @@ export class SettingsController {
     // ── Skills bindings ──
     root.querySelector('#stSkillsSearch')?.addEventListener('input', (e) => {
       this.skillListSearch = e.target.value;
+      this.render();
+    });
+    root.querySelector('#btnStSkillsSearchClear')?.addEventListener('click', () => {
+      this.skillListSearch = '';
+      this.render();
+      root.querySelector('#stSkillsSearch')?.focus();
+    });
+    root.querySelector('#btnStResetSkillsFilters')?.addEventListener('click', () => {
+      this.skillListSearch = '';
+      this.skillListFilter = 'all';
       this.render();
     });
     root.querySelectorAll('[data-st-skill-filter]').forEach((btn) => {

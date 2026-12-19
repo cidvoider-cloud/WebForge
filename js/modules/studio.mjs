@@ -663,12 +663,11 @@ export class WebForgeStudio {
     this.agentPrefs.planMode = typeof force === 'boolean' ? force : !this.agentPrefs.planMode;
     this._saveAgentPrefs();
     this._syncPlanModeUI();
-    this.showPromiseToast({
-      message: this.agentPrefs.planMode
-        ? 'Plan mode active — WebForge will draft an editable plan before building'
-        : 'Build mode active — edits apply directly to workspace files',
-      tone: 'info',
-    });
+    this.showToast(
+      this.agentPrefs.planMode
+        ? 'Plan mode enabled (drafts a plan before building)'
+        : 'Build mode active (edits apply directly)'
+    );
   }
 
   _syncPlanModeUI() {
