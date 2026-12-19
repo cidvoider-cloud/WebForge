@@ -174,7 +174,7 @@ export class UILibraryManager {
     this.verificationSummary = null;
     this.previewKitStatus = null;
     this.activeLibraryFallbackNotice = null;
-    this.activeLibraryId = safeStorageGet(STORAGE_KEYS.ACTIVE_UI_LIBRARY, PREFERRED_FALLBACK_LIBRARY_ID) || 'none';
+    this.activeLibraryId = safeStorageGet(STORAGE_KEYS.ACTIVE_UI_LIBRARY, 'none') || 'none';
     this._ensureVisibleActiveLibrary();
     this.aiTemplates = this._loadCachedAiTemplates();
     this.lastSyncRecoveredCount = 0;

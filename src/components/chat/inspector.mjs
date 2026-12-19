@@ -70,15 +70,17 @@ export function renderTurnHeaderFromModel(turn, { now = Date.now() } = {}) {
   const elapsedMs = Math.max(0, (turn.endedAt || now) - turn.startedAt);
   const modeLabel = TURN_MODE_LABELS[turn.mode] || 'Build';
   const statusLabel = TURN_STATUS_LABELS[turn.status] || 'Working';
-  const fullModelLabel = String(turn.model?.id || 'unconfigured').trim() || 'unconfigured';
-  const shortModelLabel = fullModelLabel.includes('/')
-    ? fullModelLabel.split('/').pop() || fullModelLabel
-    : fullModelLabel;
+  const rawModelId = String(turn.model?.id || 'unconfigured').trim() || 'unconfigured';
+  const customModelName = String(turn.model?.name || '').trim();
+  const fullModelLabel = customModelName || rawModelId;
+  const shortModelLabel = customModelName
+    ? customModelName
+    : (rawModelId.includes('/') ? rawModelId.split('/').pop() || rawModelId : rawModelId);
 
   const metaParts = [
     `<span class="wf-status-text" data-status="${escapeHtml(turn.status)}">${escapeHtml(statusLabel)}</span>`,
     `<span class="wf-turn-mode-label" data-mode="${escapeHtml(turn.mode)}">${escapeHtml(modeLabel)}</span>`,
-    `<span class="wf-tabular" title="${escapeHtml(fullModelLabel)}">${escapeHtml(shortModelLabel)}</span>`,
+    `<span class="wf-tabular" title="${escapeHtml(rawModelId)}">${escapeHtml(shortModelLabel)}</span>`,
     `<span class="wf-tabular" data-wf-turn-elapsed>${escapeHtml(formatDurationMs(elapsedMs))}</span>`,
   ];
 
@@ -390,9 +392,10 @@ export function renderDockedInspector(
   const elapsedMs = Math.max(0, (turn.endedAt || now) - turn.startedAt);
   const statusLabel = TURN_STATUS_LABELS[turn.status] || 'Working';
   const modeLabel = TURN_MODE_LABELS[turn.mode] || 'Build';
+  const modelDisplay = String(turn.model?.name || turn.model?.id || 'unconfigured');
   const modelLabel = turn.model?.provider
-    ? `${turn.model.provider} / ${turn.model.id}`
-    : turn.model?.id || 'unconfigured';
+    ? `${turn.model.provider} / ${modelDisplay}`
+    : modelDisplay;
 
   const inspectorReasoningOpen = uiState.inspectorReasoningOpen?.has(turn.id) ?? Boolean(thinking);
   const searchQuery = uiState.reasoningSearch?.get(turn.id) || '';

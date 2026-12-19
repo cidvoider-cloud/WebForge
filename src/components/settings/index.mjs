@@ -18,7 +18,13 @@ import {
   isLocalOrPrivateUrl,
 } from '../../../js/modules/providers.mjs';
 import { renderProviderMark } from '../../../js/modules/kubai-icons.mjs';
-import { prefersReducedMotion } from '../../../js/modules/motion.mjs';
+import {
+  getSavedMotionSpeed,
+  normalizeMotionSpeed,
+  osPrefersReducedMotion,
+  prefersReducedMotion,
+  syncSlidingTabIndicator,
+} from '../../../js/modules/motion.mjs';
 import { THINKING_LEVELS, CONTEXT_BUDGET_MODES } from '../../../core/types.mjs';
 import {
   THINKING_BUDGET_SPECS,
@@ -36,6 +42,8 @@ import {
   filterNavGroups,
   groupModelsByFamily,
   KEYBOARD_SHORTCUTS_LIST,
+  filterSkillsList,
+  parseShortcutKeys,
 } from './settings-data.mjs';
 import {
   SettingsLayout,
@@ -47,6 +55,7 @@ import {
   ListItem,
   Switch,
   ModelSelect,
+  LookSelect,
   SecretInput,
   EmptyState,
 } from './primitives.mjs';
@@ -64,6 +73,7 @@ export {
   ListItem,
   Switch,
   ModelSelect,
+  LookSelect,
   SecretInput,
   EmptyState,
 };
@@ -102,15 +112,18 @@ export class SettingsController {
     // Skills page state
     this.selectedSkillId = null;
     this.skillListSearch = '';
+    this.skillListFilter = 'all'; // all | active | available
     this.skillAddMode = null; // null | 'github' | 'custom'
     this.skillAddMenuOpen = false;
     this.skillGithubUrl = '';
     this.skillGithubDiscover = null;
     this.skillGithubScanning = false;
 
-    // Agent page state
+    // Agent & shared LookSelect popover state
     this.webSearchTesting = false;
     this.webSearchResult = null;
+    this.openLookSelectId = null;
+    this._outsideBound = false;
   }
 
   _loadLastPage() {
@@ -143,6 +156,32 @@ export class SettingsController {
           this.close({ pushHistory: false });
         }
       });
+
+      if (!this._outsideBound) {
+        this._outsideBound = true;
+        document.addEventListener('click', (e) => {
+          if (!this.isOpen) return;
+          let changed = false;
+          if (this.openLookSelectId && !e.target.closest('[data-st-look-select]')) {
+            this.openLookSelectId = null;
+            changed = true;
+          }
+          if (this.skillAddMenuOpen && !e.target.closest('#stAddSkillMenuWrap')) {
+            this.skillAddMenuOpen = false;
+            changed = true;
+          }
+          if (changed) this.render();
+        });
+        document.addEventListener('keydown', (e) => {
+          if (!this.isOpen || e.key !== 'Escape') return;
+          if (this.openLookSelectId || this.skillAddMenuOpen) {
+            e.stopPropagation();
+            this.openLookSelectId = null;
+            this.skillAddMenuOpen = false;
+            this.render();
+          }
+        }, true);
+      }
     }
   }
 
@@ -212,6 +251,7 @@ export class SettingsController {
     this.activePage = resolved;
     this.mobileNavOpen = false;
     this.skillAddMenuOpen = false;
+    this.openLookSelectId = null;
     this._saveLastPage(resolved);
     if (pushHistory && typeof history !== 'undefined') {
       const route = SETTINGS_ROUTES[resolved] || '/settings/model-provider';
@@ -226,6 +266,7 @@ export class SettingsController {
     if (!this.isOpen) return;
     this.isOpen = false;
     this.skillAddMenuOpen = false;
+    this.openLookSelectId = null;
     window.WebForgeEditorShell?.unmountDefaultModelsPage?.();
     window.WebForgeEditorShell?.unmountModelProviderPage?.();
 
@@ -466,6 +507,18 @@ export class SettingsController {
 
   // ── PAGE 3: LOCAL MODELS (STRATA, LM STUDIO, OLLAMA, UNSLOTH STUDIO & MORE) ──
 
+  _renderProviderLogoHtml(p, size = 'md') {
+    const code = escapeHtml(String(p.logoCode || p.name?.slice(0, 2) || 'AI').slice(0, 2).toUpperCase());
+    if (!p.logoUrl) {
+      return `<span class="st-provider-logo-tile st-provider-logo-fallback is-${size}" aria-hidden="true">${code}</span>`;
+    }
+    const padded = p.logoPadded ? ' is-padded' : '';
+    const imgs = p.logoDarkUrl
+      ? `<img src="${escapeHtml(p.logoUrl)}" alt="" class="st-prov-img-light" decoding="async" loading="lazy"><img src="${escapeHtml(p.logoDarkUrl)}" alt="" class="st-prov-img-dark" decoding="async" loading="lazy">`
+      : `<img src="${escapeHtml(p.logoUrl)}" alt="" decoding="async" loading="lazy">`;
+    return `<span class="st-provider-logo-tile is-${size}${padded}" aria-hidden="true">${imgs}</span>`;
+  }
+
   _renderLocalModelsPage() {
     const all = this.studio.provider.getAllProviders();
     const localProviders = all.filter((p) => p.isLocal);
@@ -473,46 +526,63 @@ export class SettingsController {
     const rowsHtml = localProviders
       .map((p) => {
         const protoLabel = PROVIDER_PROTOCOLS[p.protocol || 'openai-chat']?.shortLabel || 'OpenAI';
-        return SettingsRow({
-          icon: 'hard-drive',
-          label: p.name,
-          description: `${p.effectiveBaseUrl} · ${protoLabel} · ${p.models?.length || 0} synced model${(p.models?.length || 0) === 1 ? '' : 's'}`,
-          controlHtml: `<button type="button" class="st-btn st-btn-secondary" data-st-open-provider="${escapeHtml(p.id)}">Configure</button>`,
-        });
+        const modelCount = p.models?.length || 0;
+        const isSim = typeof this.studio.provider.isSimulationActive === 'function' && this.studio.provider.isSimulationActive(p.id);
+        const isReady = Boolean(p.enabled && (isSim || p.lastCheck?.ok || modelCount > 0));
+        const statusDot = p.enabled
+          ? `<span class="st-runtime-dot ${isReady ? 'is-ready' : 'is-idle'}" title="${isReady ? 'Ready' : 'Enabled'}" aria-hidden="true"></span>`
+          : '';
+        return `
+          <div class="st-row">
+            <div class="st-row-left st-row-left-center">
+              ${this._renderProviderLogoHtml(p, 'md')}
+              <div class="st-row-copy">
+                <div class="st-row-title-line">
+                  <span class="st-row-label">${escapeHtml(p.name)}</span>
+                  ${statusDot}
+                </div>
+                <p class="st-row-desc">${escapeHtml(`${p.effectiveBaseUrl} · ${protoLabel} · ${modelCount} synced model${modelCount === 1 ? '' : 's'}`)}</p>
+              </div>
+            </div>
+            <div class="st-row-right">
+              <button type="button" class="st-btn st-btn-secondary" data-st-open-provider="${escapeHtml(p.id)}">Configure</button>
+            </div>
+          </div>
+        `;
       })
       .join('');
 
     const runtimesCard = SettingsCard({
-      title: 'Local runtimes',
+      eyebrow: 'Local runtimes',
       rowsHtml,
     });
 
     const corsCard = SettingsCard({
-      title: 'Local endpoints & browser relay',
+      eyebrow: 'Endpoints & browser relay',
       rowsHtml: [
         SettingsRow({
           icon: 'layers',
           label: 'Strata MoE engine',
-          description: 'Exposes OpenAI (/v1), Anthropic (/v1/messages), and Responses (/v1/responses) on port 8080.',
-          controlHtml: `<span class="st-kbd">127.0.0.1:8080/v1</span>`,
+          description: 'Exposes OpenAI (/v1), Anthropic (/v1/messages), and Responses (/v1/responses) on port 9880.',
+          controlHtml: `<span class="st-mono-chip">127.0.0.1:9880/v1</span>`,
         }),
         SettingsRow({
           icon: 'server',
           label: 'LM Studio server',
           description: 'Start the Local Server tab on port 1234.',
-          controlHtml: `<span class="st-kbd">localhost:1234/v1</span>`,
+          controlHtml: `<span class="st-mono-chip">localhost:1234/v1</span>`,
         }),
         SettingsRow({
           icon: 'terminal',
           label: 'Ollama daemon',
           description: 'Auto-relays through WebForge local server if OLLAMA_ORIGINS is unset.',
-          controlHtml: `<span class="st-kbd">localhost:11434</span>`,
+          controlHtml: `<span class="st-mono-chip">localhost:11434</span>`,
         }),
         SettingsRow({
           icon: 'shield-check',
           label: 'Built-in CORS relay',
           description: 'When launched via start.bat, WebForge relays CORS-blocked local or cloud requests automatically.',
-          controlHtml: `<span class="st-kbd">/api/provider-proxy</span>`,
+          controlHtml: `<span class="st-mono-chip">/api/provider-proxy</span>`,
         }),
       ].join(''),
     });
@@ -546,13 +616,18 @@ export class SettingsController {
         </div>`
       : '';
 
-    const providerSelectHtml = `
-      <select class="st-select" id="stSearchProvider" aria-label="Web search provider">
-        ${SEARCH_PROVIDERS.map(
-          (p) => `<option value="${escapeHtml(p.id)}" ${p.id === activeProviderId ? 'selected' : ''}>${escapeHtml(p.label)}</option>`
-        ).join('')}
-      </select>
-    `;
+    const providerSelectHtml = LookSelect({
+      id: 'stSearchProvider',
+      value: activeProviderId,
+      open: this.openLookSelectId === 'stSearchProvider',
+      ariaLabel: 'Web search provider',
+      widthClass: 'st-look-select-wide',
+      options: SEARCH_PROVIDERS.map((p) => ({
+        value: p.id,
+        label: p.label,
+        description: p.requiresKey ? 'API key' : 'Zero key',
+      })),
+    });
 
     const searchRows = [
       SettingsRow({
@@ -561,7 +636,7 @@ export class SettingsController {
         description: 'Off by default. When enabled, searches the live web only when your prompt needs current facts, docs, or brand info — or anytime you start with /search.',
         controlHtml: `
           <div class="st-inline-controls">
-            <button type="button" class="st-btn st-btn-ghost" id="btnStTestWebSearch" ${this.webSearchTesting ? 'disabled' : ''}>
+            <button type="button" class="st-btn st-btn-secondary" id="btnStTestWebSearch" ${this.webSearchTesting ? 'disabled' : ''}>
               ${this.webSearchTesting ? 'Testing…' : 'Test search'}
             </button>
             ${Switch({
@@ -599,14 +674,13 @@ export class SettingsController {
     }
 
     const searchCard = SettingsCard({
-      title: 'Web search',
-      description: 'Real multi-engine web search (Bing, Brave, DuckDuckGo, SearXNG) with optional API key upgrade.',
+      eyebrow: 'Web search',
       rowsHtml: searchRows.join(''),
       bodyHtml: searchResultHtml,
     });
 
     const orchestrationCard = SettingsCard({
-      title: 'Build pipeline & recovery',
+      eyebrow: 'Build pipeline & recovery',
       rowsHtml: [
         SettingsRow({
           icon: 'layers',
@@ -632,7 +706,7 @@ export class SettingsController {
           icon: 'shield-check',
           label: 'Auto-fix circuit breaker',
           description: 'Automatic compile/runtime recovery caps at 2 retries per prompt, then pauses and surfaces a manual Fix button so builds never get stuck looping.',
-          controlHtml: `<span class="st-row-desc" style="font-weight:600">Max 2 auto-tries</span>`,
+          controlHtml: `<span class="st-mono-chip">Max 2 auto-tries</span>`,
         }),
       ].join(''),
     });
@@ -649,14 +723,9 @@ export class SettingsController {
   _renderSkillsPage() {
     const allSkills = this.studio.skillManager.skills || [];
     const activeCount = allSkills.filter((s) => s.enabled).length;
-    const q = this.skillListSearch.trim().toLowerCase();
-    const filtered = allSkills.filter((s) => {
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        String(s.description || '').toLowerCase().includes(q) ||
-        String(s.source || '').toLowerCase().includes(q)
-      );
+    const filtered = filterSkillsList(allSkills, {
+      query: this.skillListSearch,
+      filter: this.skillListFilter,
     });
 
     const activeSkills = filtered.filter((s) => s.enabled);
@@ -667,11 +736,11 @@ export class SettingsController {
 
     const renderGroupList = (label, list) =>
       list.length
-        ? `<div class="st-list-group-label">${escapeHtml(label)}</div>` +
+        ? `<div class="st-list-group-label"><span>${escapeHtml(label)}</span><span class="st-list-group-count">${list.length}</span></div>` +
           list
             .map((s) =>
               ListItem({
-                logoHtml: escapeHtml((s.icon || s.name.slice(0, 2)).slice(0, 3).toUpperCase()),
+                logoHtml: escapeHtml((s.icon || s.name.slice(0, 2)).slice(0, 2).toUpperCase()),
                 label: s.name,
                 active: s.id === selected?.id,
                 statusDot: Boolean(s.enabled),
@@ -685,22 +754,46 @@ export class SettingsController {
       renderGroupList('Active', activeSkills) + renderGroupList('Available', availableSkills) ||
       `<div class="st-nav-empty">No matching skills</div>`;
 
-    const mobileDropdownHtml = `
-      <select class="st-select" id="stSkillMobileSelect" aria-label="Select skill">
-        ${allSkills
+    const skillFiltersHtml = `
+      <div class="st-pill-seg-group st-pill-seg-full" role="group" aria-label="Filter skills">
+        ${[
+          { id: 'all', label: 'All' },
+          { id: 'active', label: 'Active' },
+          { id: 'available', label: 'Available' },
+        ]
           .map(
-            (s) =>
-              `<option value="${escapeHtml(s.id)}" ${s.id === selected?.id ? 'selected' : ''}>${escapeHtml(s.name)}${s.enabled ? ' (Active)' : ''}</option>`
+            (tab) => `
+          <button
+            type="button"
+            class="st-pill-seg-btn ${this.skillListFilter === tab.id ? 'is-active' : ''}"
+            data-st-skill-filter="${tab.id}"
+            aria-pressed="${this.skillListFilter === tab.id ? 'true' : 'false'}"
+          >${tab.label}</button>
+        `
           )
           .join('')}
-      </select>
+      </div>
     `;
+
+    const mobileDropdownHtml = LookSelect({
+      id: 'stSkillMobileSelect',
+      value: selected?.id || '',
+      open: this.openLookSelectId === 'stSkillMobileSelect',
+      ariaLabel: 'Select skill',
+      align: 'left',
+      widthClass: 'st-look-select-full',
+      options: allSkills.map((s) => ({
+        value: s.id,
+        label: s.enabled ? `${s.name} · Active` : s.name,
+      })),
+    });
 
     const listPaneHtml = ListPane({
       id: 'stSkillsListPane',
       searchId: 'stSkillsSearch',
       searchPlaceholder: 'Search skills…',
       searchValue: this.skillListSearch,
+      headerControlsHtml: skillFiltersHtml,
       itemsHtml: listItemsHtml,
       mobileDropdownHtml,
     });
@@ -713,7 +806,7 @@ export class SettingsController {
       <div class="st-inline-controls">
         ${disableAllBtnHtml}
         <div class="st-menu-wrap" id="stAddSkillMenuWrap">
-          <button type="button" class="st-btn st-btn-primary" id="btnStAddSkillMenu" aria-haspopup="true" aria-expanded="${this.skillAddMenuOpen ? 'true' : 'false'}">
+          <button type="button" class="st-btn st-btn-secondary" id="btnStAddSkillMenu" aria-haspopup="true" aria-expanded="${this.skillAddMenuOpen ? 'true' : 'false'}">
             <i data-lucide="plus"></i>
             <span>Add skill</span>
             <i data-lucide="chevron-down"></i>
@@ -811,43 +904,21 @@ export class SettingsController {
       return String(s.source).replace(/^https?:\/\/(?:www\.)?github\.com\//i, '').replace(/\/blob\/.*$/, '');
     };
 
-    const renderSkillRow = (s) => {
-      const sourceText = formatSource(s);
-      // Show a badge ONLY if a skill's type differs from the default built-in prompt skill
-      const typeBadge = !s.builtin
-        ? `<span class="st-skill-badge">${s.source ? 'GitHub' : 'Custom'}</span>`
-        : '';
-      return `
-        <div class="st-row st-skill-row" data-st-skill-row="${escapeHtml(s.id)}">
-          <div class="st-row-left">
-            <div class="st-row-title-line">
-              <span class="st-row-label">${escapeHtml(s.name)}</span>
-              ${typeBadge}
-              ${sourceText ? `<span class="st-skill-source truncate">${escapeHtml(sourceText)}</span>` : ''}
-            </div>
-            <p class="st-row-desc">${escapeHtml(s.description || '')}</p>
-          </div>
-          <div class="st-row-right">
-            ${Switch({
-              checked: Boolean(s.enabled),
-              ariaLabel: `Toggle ${s.name}`,
-              dataAttrs: { 'data-st-skill-toggle': s.id },
-            })}
-          </div>
-        </div>
-      `;
-    };
-
-    // Selected skill detail / inline editor card
+    // Selected skill detail / inline editor card (no duplicate full list — master list lives in the left pane)
+    const selectedSource = selected ? formatSource(selected) : '';
+    const selectedTypeBadge = selected && !selected.builtin
+      ? `<span class="st-skill-badge">${selected.source ? 'GitHub' : 'Custom'}</span>`
+      : '';
     const selectedCard = selected
       ? SettingsCard({
           title: selected.name,
-          description: formatSource(selected) || (selected.builtin ? 'Built-in skill' : 'Custom skill'),
+          description: selected.description || selectedSource || (selected.builtin ? 'Built-in skill' : 'Custom skill'),
           headerRightHtml: `
             <div class="st-inline-controls">
+              ${selectedTypeBadge}
               ${
                 !selected.builtin
-                  ? `<button type="button" class="st-btn st-btn-danger-ghost" data-st-delete-skill="${escapeHtml(selected.id)}">Delete</button>`
+                  ? `<button type="button" class="st-btn st-btn-danger-soft" data-st-delete-skill="${escapeHtml(selected.id)}">Delete</button>`
                   : ''
               }
               ${Switch({
@@ -859,50 +930,49 @@ export class SettingsController {
           `,
           bodyHtml: `
             <div class="st-field">
+              ${selectedSource ? `<div class="st-skill-meta-row"><span class="st-skill-meta-label">Source</span><span class="st-mono-chip">${escapeHtml(selectedSource)}</span></div>` : ''}
               <label for="stSkillPromptEditor">Skill instructions (autosaves)</label>
-              <textarea id="stSkillPromptEditor" class="st-textarea" rows="8" data-st-skill-editor="${escapeHtml(selected.id)}">${escapeHtml(selected.prompt || '')}</textarea>
+              <textarea id="stSkillPromptEditor" class="st-textarea" rows="12" data-st-skill-editor="${escapeHtml(selected.id)}">${escapeHtml(selected.prompt || '')}</textarea>
               <div class="st-editor-meta">
-                <span>${(selected.prompt || '').length.toLocaleString()} characters</span>
-                <span>~${estimateTokens(selected.prompt || '').toLocaleString()} tok</span>
+                <span id="stSkillPromptChars">${(selected.prompt || '').length.toLocaleString()} characters</span>
+                <span id="stSkillPromptTok">~${estimateTokens(selected.prompt || '').toLocaleString()} tok</span>
               </div>
+            </div>
+          `,
+        })
+      : EmptyState({
+          icon: 'sparkles',
+          title: 'Select a skill',
+          description: 'Pick a skill from the list on the left to inspect, toggle, or edit its prompt instructions.',
+        });
+
+    const activeSummaryCard = activeSkills.length
+      ? SettingsCard({
+          eyebrow: 'Enabled right now',
+          bodyHtml: `
+            <div class="st-skill-active-chips">
+              ${activeSkills
+                .map(
+                  (s) => `
+                <button type="button" class="st-skill-chip ${s.id === selected?.id ? 'is-selected' : ''}" data-st-skill-select="${escapeHtml(s.id)}">
+                  <span class="st-runtime-dot is-ready" aria-hidden="true"></span>
+                  <span>${escapeHtml(s.name)}</span>
+                </button>
+              `
+                )
+                .join('')}
             </div>
           `,
         })
       : '';
 
-    const activeCard = activeSkills.length
-      ? SettingsCard({
-          title: 'Active',
-          rowsHtml: activeSkills.slice(0, 8).map(renderSkillRow).join(''),
-        })
-      : '';
-
-    const activeOverflowCard = activeSkills.length > 8
-      ? SettingsCard({
-          title: 'More active',
-          rowsHtml: activeSkills.slice(8).map(renderSkillRow).join(''),
-        })
-      : '';
-
-    const availableCard = availableSkills.length
-      ? SettingsCard({
-          title: 'Available',
-          rowsHtml: availableSkills.slice(0, 8).map(renderSkillRow).join(''),
-        })
-      : '';
-
-    const availableOverflowCard = availableSkills.length > 8
-      ? SettingsCard({
-          title: 'More available',
-          rowsHtml: availableSkills.slice(8).map(renderSkillRow).join(''),
-        })
-      : '';
-
     const contentHtml = SettingsPage({
       title: 'Skills',
-      subtitle: `${activeCount} active`,
+      subtitle: activeCount > 0
+        ? `${activeCount} of ${allSkills.length} active · Appended to build prompts when enabled.`
+        : `${allSkills.length} available · Select a skill on the left to edit or enable it.`,
       headerActionHtml: addSkillMenuHtml,
-      bodyHtml: `${addPanelHtml}${selectedCard}${activeCard}${activeOverflowCard}${availableCard}${availableOverflowCard}`,
+      bodyHtml: `${addPanelHtml}${selectedCard}${activeSummaryCard}`,
     });
 
     return { listPaneHtml, contentHtml };
@@ -1001,20 +1071,146 @@ export class SettingsController {
   // ── PAGE 8: APPEARANCE ──
 
   _renderAppearancePage() {
-    const theme = document.documentElement.getAttribute('data-theme') || safeStorageGet(STORAGE_KEYS.THEME, 'dark');
+    const theme = document.documentElement.getAttribute('data-theme') || safeStorageGet(STORAGE_KEYS.THEME, 'light');
+    const isDark = theme === 'dark';
     const card = SettingsCard({
-      title: 'Theme',
+      eyebrow: 'Theme',
       rowsHtml: [
+        `
+        <div class="st-theme-picker-wrap">
+          <div class="st-theme-grid" role="radiogroup" aria-label="Theme preset">
+            <button type="button" class="st-theme-card ${!isDark ? 'is-selected' : ''}" data-settings-theme-choice="light" role="radio" aria-checked="${!isDark ? 'true' : 'false'}">
+              <span class="st-theme-preview st-theme-preview-light" aria-hidden="true">
+                <span class="st-tp-bar">
+                  <span class="st-tp-dot st-tp-dot-red"></span>
+                  <span class="st-tp-dot st-tp-dot-blue"></span>
+                </span>
+                <span class="st-tp-body">
+                  <span class="st-tp-line st-tp-line-navy"></span>
+                  <span class="st-tp-pill st-tp-pill-red"></span>
+                </span>
+              </span>
+              <span class="st-theme-meta-row">
+                <span class="st-theme-meta">
+                  <strong>Octopus Light</strong>
+                  <small>Crisp white, navy &amp; coral-red</small>
+                </span>
+                <span class="st-theme-check" aria-hidden="true"><i data-lucide="check"></i></span>
+              </span>
+            </button>
+            <button type="button" class="st-theme-card ${isDark ? 'is-selected' : ''}" data-settings-theme-choice="dark" role="radio" aria-checked="${isDark ? 'true' : 'false'}">
+              <span class="st-theme-preview st-theme-preview-dark" aria-hidden="true">
+                <span class="st-tp-bar">
+                  <span class="st-tp-dot st-tp-dot-amber"></span>
+                  <span class="st-tp-dot st-tp-dot-muted"></span>
+                </span>
+                <span class="st-tp-body">
+                  <span class="st-tp-line st-tp-line-light"></span>
+                  <span class="st-tp-pill st-tp-pill-cta"></span>
+                </span>
+              </span>
+              <span class="st-theme-meta-row">
+                <span class="st-theme-meta">
+                  <strong>Classic Dark</strong>
+                  <small>Obsidian zinc &amp; calm contrast</small>
+                </span>
+                <span class="st-theme-check" aria-hidden="true"><i data-lucide="check"></i></span>
+              </span>
+            </button>
+          </div>
+        </div>
+        `,
         SettingsRow({
           icon: 'sun-moon',
-          label: 'Color theme',
-          description: 'Switch WebForge between dark and light surfaces.',
-          labelFor: 'stThemeSelect',
+          label: 'Color mode',
+          description: 'Switch instantly between Octopus Light and Classic Dark across all studio views.',
           controlHtml: `
-            <select id="stThemeSelect" class="st-select st-control-wide" aria-label="Color theme">
-              <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
-              <option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option>
-            </select>
+            <div class="st-pill-seg-group" id="stThemeSegment" role="group" aria-label="Color mode">
+              <button
+                type="button"
+                class="st-pill-seg-btn ${!isDark ? 'is-active' : ''}"
+                data-settings-theme-choice="light"
+                aria-pressed="${!isDark ? 'true' : 'false'}"
+              >Octopus Light</button>
+              <button
+                type="button"
+                class="st-pill-seg-btn ${isDark ? 'is-active' : ''}"
+                data-settings-theme-choice="dark"
+                aria-pressed="${isDark ? 'true' : 'false'}"
+              >Classic Dark</button>
+            </div>
+          `,
+        }),
+      ].join(''),
+    });
+
+    const activeSpeed = normalizeMotionSpeed(
+      this.studio?.getMotionSpeed?.() || safeStorageGet(STORAGE_KEYS.MOTION_SPEED, getSavedMotionSpeed())
+    );
+    const osReduced = osPrefersReducedMotion();
+    const speedOptions = [
+      { id: 'snappy', label: 'Snappy' },
+      { id: 'balanced', label: 'Balanced' },
+      { id: 'expressive', label: 'Expressive' },
+      { id: 'reduced', label: 'Reduced' },
+    ];
+    const speedDescriptions = {
+      snappy: 'Crisp 0.7× springs tuned for rapid keyboard-first editing.',
+      balanced: 'Default tactile springs and subtle morphs across every studio surface.',
+      expressive: 'Livelier 1.35× spring settle and fluid layout morphs.',
+      reduced: 'Disables spatial springs and falls back to instant or gentle fades.',
+    };
+
+    const motionCard = SettingsCard({
+      eyebrow: 'Motion & feel',
+      rowsHtml: [
+        SettingsRow({
+          icon: 'gauge',
+          label: 'Motion speed',
+          description: osReduced
+            ? 'System Reduce Motion is enabled in your OS — spatial animations are automatically paused.'
+            : (speedDescriptions[activeSpeed] || speedDescriptions.balanced),
+          controlHtml: `
+            <div class="st-pill-seg-group st-motion-seg" id="stMotionSpeedSegment" role="group" aria-label="Motion speed">
+              ${speedOptions
+                .map(
+                  (opt) => `
+                    <button
+                      type="button"
+                      class="st-pill-seg-btn ${activeSpeed === opt.id ? 'is-active' : ''}"
+                      data-settings-motion-speed="${opt.id}"
+                      aria-pressed="${activeSpeed === opt.id ? 'true' : 'false'}"
+                    >${opt.label}</button>
+                  `
+                )
+                .join('')}
+            </div>
+          `,
+        }),
+        SettingsRow({
+          icon: 'sparkles',
+          label: 'Interactive feel preview',
+          description: 'Click to feel the current tactile spring compression and in-place button morph.',
+          controlHtml: `
+            <button
+              type="button"
+              class="st-motion-preview-btn"
+              id="btnStMotionPreview"
+              data-morph-state="idle"
+            >
+              <span class="st-motion-preview-face st-motion-face-idle">
+                <i data-lucide="play"></i>
+                <span>Try tactile morph</span>
+              </span>
+              <span class="st-motion-preview-face st-motion-face-busy" aria-hidden="true">
+                <i data-lucide="loader-2" class="st-spin-icon"></i>
+                <span>Settling…</span>
+              </span>
+              <span class="st-motion-preview-face st-motion-face-done" aria-hidden="true">
+                <i data-lucide="check"></i>
+                <span>Morph ready</span>
+              </span>
+            </button>
           `,
         }),
       ].join(''),
@@ -1022,14 +1218,19 @@ export class SettingsController {
 
     return SettingsPage({
       title: 'Appearance',
-      subtitle: 'Customize WebForge interface appearance.',
-      bodyHtml: card,
+      subtitle: 'Customize WebForge interface theme and tactile motion speed.',
+      bodyHtml: [card, motionCard].join(''),
     });
   }
 
   // ── PAGE 9: KEYBOARD SHORTCUTS ──
 
   _renderKeyboardShortcutsPage() {
+    const renderKeycaps = (keysStr) => {
+      const tokens = parseShortcutKeys(keysStr);
+      return `<span class="st-kbd-group">${tokens.map((t) => `<kbd class="st-kbd">${escapeHtml(t)}</kbd>`).join('')}</span>`;
+    };
+
     const rowsHtml = KEYBOARD_SHORTCUTS_LIST.map((sc) =>
       SettingsRow({
         icon: sc.id === 'command-palette' ? 'command' : 'keyboard',
@@ -1038,15 +1239,15 @@ export class SettingsController {
         controlHtml:
           sc.id === 'command-palette'
             ? `<div class="st-inline-controls">
-                <button type="button" class="st-btn st-btn-ghost" id="btnStLaunchCommandPalette">Open</button>
-                <span class="st-kbd">${escapeHtml(sc.keys)}</span>
+                <button type="button" class="st-btn st-btn-secondary" id="btnStLaunchCommandPalette">Open</button>
+                ${renderKeycaps(sc.keys)}
               </div>`
-            : `<span class="st-kbd">${escapeHtml(sc.keys)}</span>`,
+            : renderKeycaps(sc.keys),
       })
     ).join('');
 
     const card = SettingsCard({
-      title: 'Shortcuts',
+      eyebrow: 'Shortcuts',
       rowsHtml,
     });
 
@@ -1073,13 +1274,13 @@ export class SettingsController {
     const projectCount = this.studio.projectsList?.length || 0;
 
     const card = SettingsCard({
-      title: 'Local storage',
+      eyebrow: 'Local storage',
       rowsHtml: [
         SettingsRow({
           icon: 'hard-drive',
           label: 'Browser storage used',
           description: `${projectCount} project${projectCount === 1 ? '' : 's'} stored locally in this browser.`,
-          controlHtml: `<span class="st-kbd">${approxKb.toFixed(1)} KB</span>`,
+          controlHtml: `<span class="st-mono-chip">${approxKb.toFixed(1)} KB</span>`,
         }),
         SettingsRow({
           icon: 'download',
@@ -1091,13 +1292,13 @@ export class SettingsController {
           icon: 'trash-2',
           label: 'Clear cached thumbnails',
           description: 'Reclaim local storage space without deleting projects.',
-          controlHtml: `<button type="button" class="st-btn st-btn-ghost" id="btnStClearThumbs">Clear cache</button>`,
+          controlHtml: `<button type="button" class="st-btn st-btn-secondary" id="btnStClearThumbs">Clear cache</button>`,
         }),
         SettingsRow({
           icon: 'rotate-ccw',
           label: 'Reset system instructions',
           description: 'Restore default global prompt instructions.',
-          controlHtml: `<button type="button" class="st-btn st-btn-danger-ghost" id="btnStDataResetBase">Reset</button>`,
+          controlHtml: `<button type="button" class="st-btn st-btn-danger-soft" id="btnStDataResetBase">Reset</button>`,
         }),
       ].join(''),
     });
@@ -1112,26 +1313,41 @@ export class SettingsController {
   // ── PAGE 11: ABOUT & FEEDBACK ──
 
   _renderAboutPage() {
+    const brandBannerRow = `
+      <div class="st-row st-about-brand-row">
+        <div class="st-about-brand-left">
+          <img
+            src="/assets/brand/webforge-logo.jpg"
+            alt="WebForge"
+            class="st-about-brand-img"
+            width="36"
+            height="36"
+            referrerpolicy="no-referrer"
+          >
+          <div class="st-row-copy">
+            <span class="st-row-label">WebForge Studio</span>
+            <p class="st-row-desc">Local-first AI website builder and component studio.</p>
+          </div>
+        </div>
+        <span class="st-mono-chip">v1.0.0</span>
+      </div>
+    `;
+
     const card = SettingsCard({
-      title: 'WebForge',
+      eyebrow: 'Application',
       rowsHtml: [
-        SettingsRow({
-          icon: 'layers',
-          label: 'Version',
-          description: 'Browser-first AI website builder and component studio.',
-          controlHtml: `<span class="st-kbd">v1.0.0</span>`,
-        }),
+        brandBannerRow,
         SettingsRow({
           icon: 'shield-check',
           label: 'Local-first privacy',
           description: 'API keys, projects, and skills remain in your browser storage.',
-          controlHtml: `<span class="st-kbd">Client-side</span>`,
+          controlHtml: `<span class="st-mono-chip">Client-side</span>`,
         }),
         SettingsRow({
           icon: 'cpu',
           label: 'Active provider',
           description: 'Current default build provider and model.',
-          controlHtml: `<span class="st-kbd">${escapeHtml(this.studio.provider.preset.name)}</span>`,
+          controlHtml: `<span class="st-mono-chip">${escapeHtml(this.studio.provider.preset.name)}</span>`,
         }),
       ].join(''),
     });
@@ -1159,6 +1375,11 @@ export class SettingsController {
       this.navSearch = e.target.value;
       this.render({ updateNav: true });
     });
+    root.querySelector('#btnStNavSearchClear')?.addEventListener('click', () => {
+      this.navSearch = '';
+      this.render({ updateNav: true });
+      root.querySelector('#stNavSearch')?.focus();
+    });
     root.querySelectorAll('[data-st-nav]').forEach((btn) => {
       btn.addEventListener('click', () => this.navigate(btn.dataset.stNav));
     });
@@ -1167,6 +1388,34 @@ export class SettingsController {
   _bindBodyEvents() {
     const root = this.container;
     if (!root) return;
+
+    // Shared corporate LookSelect popover triggers & options
+    root.querySelectorAll('[data-st-look-select-trigger]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.stLookSelectTrigger;
+        this.openLookSelectId = this.openLookSelectId === id ? null : id;
+        this.skillAddMenuOpen = false;
+        this.render();
+      });
+    });
+    root.querySelectorAll('[data-st-look-select-option]').forEach((optBtn) => {
+      optBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const selectId = optBtn.dataset.stLookSelectOption;
+        const val = optBtn.dataset.value || '';
+        this.openLookSelectId = null;
+        if (selectId === 'stSearchProvider') {
+          this.studio.agentPrefs.searchProvider = val || 'free';
+          this.webSearchResult = null;
+          this.studio._saveAgentPrefs();
+          this.render();
+        } else if (selectId === 'stSkillMobileSelect') {
+          this.selectedSkillId = val;
+          this.render({ animateDetail: true });
+        }
+      });
+    });
 
     // SecretInput show/hide toggle
     root.querySelectorAll('[data-st-secret-toggle]').forEach((btn) => {
@@ -1614,6 +1863,15 @@ export class SettingsController {
       this.skillListSearch = e.target.value;
       this.render();
     });
+    root.querySelectorAll('[data-st-skill-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextFilter = btn.dataset.stSkillFilter || 'all';
+        if (this.skillListFilter !== nextFilter) {
+          this.skillListFilter = nextFilter;
+          this.render();
+        }
+      });
+    });
     root.querySelectorAll('[data-st-skill-select]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextId = btn.dataset.stSkillSelect;
@@ -1621,10 +1879,6 @@ export class SettingsController {
         this.selectedSkillId = nextId;
         this.render({ animateDetail: changed });
       });
-    });
-    root.querySelector('#stSkillMobileSelect')?.addEventListener('change', (e) => {
-      this.selectedSkillId = e.target.value;
-      this.render({ animateDetail: true });
     });
     root.querySelectorAll('[data-st-skill-row]').forEach((row) => {
       row.addEventListener('click', (e) => {
@@ -1645,7 +1899,12 @@ export class SettingsController {
     });
     root.querySelector('[data-st-skill-editor]')?.addEventListener('input', (e) => {
       const id = e.target.dataset.stSkillEditor;
-      this.studio.skillManager.updateSkill(id, { prompt: e.target.value });
+      const val = e.target.value;
+      this.studio.skillManager.updateSkill(id, { prompt: val });
+      const chars = root.querySelector('#stSkillPromptChars');
+      const toks = root.querySelector('#stSkillPromptTok');
+      if (chars) chars.textContent = `${val.length.toLocaleString()} characters`;
+      if (toks) toks.textContent = `~${estimateTokens(val).toLocaleString()} tok`;
       this.studio._updateContextBudgetMeter();
     });
     root.querySelector('[data-st-delete-skill]')?.addEventListener('click', async (e) => {
@@ -1782,9 +2041,83 @@ export class SettingsController {
     });
 
     // ── Appearance bindings ──
-    root.querySelector('#stThemeSelect')?.addEventListener('change', (e) => {
-      this.studio.setTheme(e.target.value);
+    const syncAppearanceChoiceUI = (nextTheme) => {
+      const normalized = nextTheme === 'dark' ? 'dark' : 'light';
+      root.querySelectorAll('[data-settings-theme-choice]').forEach((el) => {
+        const selected = el.getAttribute('data-settings-theme-choice') === normalized;
+        if (el.classList.contains('st-theme-card')) {
+          el.classList.toggle('is-selected', selected);
+          el.setAttribute('aria-checked', String(selected));
+        } else if (el.classList.contains('st-pill-seg-btn')) {
+          el.classList.toggle('is-active', selected);
+          el.setAttribute('aria-pressed', String(selected));
+        }
+      });
+    };
+    root.querySelectorAll('[data-settings-theme-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTheme = btn.getAttribute('data-settings-theme-choice') || 'light';
+        this.studio.setTheme(nextTheme);
+        syncAppearanceChoiceUI(nextTheme);
+        const seg = root.querySelector('#stThemeSegment');
+        if (seg) requestAnimationFrame(() => syncSlidingTabIndicator(seg, '.is-active'));
+      });
     });
+
+    const themeSeg = root.querySelector('#stThemeSegment');
+    if (themeSeg) requestAnimationFrame(() => syncSlidingTabIndicator(themeSeg, '.is-active'));
+
+    // ── Motion Speed bindings ──
+    const motionSeg = root.querySelector('#stMotionSpeedSegment');
+    const motionDescMap = {
+      snappy: 'Crisp 0.7× springs tuned for rapid keyboard-first editing.',
+      balanced: 'Default tactile springs and subtle morphs across every studio surface.',
+      expressive: 'Livelier 1.35× spring settle and fluid layout morphs.',
+      reduced: 'Disables spatial springs and falls back to instant or gentle fades.',
+    };
+    const syncMotionSpeedUI = (nextSpeed) => {
+      const normalized = normalizeMotionSpeed(nextSpeed);
+      root.querySelectorAll('[data-settings-motion-speed]').forEach((el) => {
+        const selected = el.getAttribute('data-settings-motion-speed') === normalized;
+        el.classList.toggle('is-active', selected);
+        el.setAttribute('aria-pressed', String(selected));
+      });
+      if (motionSeg) {
+        requestAnimationFrame(() => syncSlidingTabIndicator(motionSeg, '.is-active'));
+      }
+      const rowDesc = motionSeg?.closest('.st-row')?.querySelector('.st-row-desc');
+      if (rowDesc && !osPrefersReducedMotion()) {
+        rowDesc.textContent = motionDescMap[normalized] || motionDescMap.balanced;
+      }
+    };
+    if (motionSeg) requestAnimationFrame(() => syncSlidingTabIndicator(motionSeg, '.is-active'));
+
+    root.querySelectorAll('[data-settings-motion-speed]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextSpeed = btn.getAttribute('data-settings-motion-speed') || 'balanced';
+        this.studio.setMotionSpeed?.(nextSpeed);
+        syncMotionSpeedUI(nextSpeed);
+      });
+    });
+
+    const previewMorphBtn = root.querySelector('#btnStMotionPreview');
+    if (previewMorphBtn) {
+      let morphTimerA = null;
+      let morphTimerB = null;
+      previewMorphBtn.addEventListener('click', () => {
+        if (morphTimerA) clearTimeout(morphTimerA);
+        if (morphTimerB) clearTimeout(morphTimerB);
+        const speed = this.studio?.getMotionSpeed?.() || 'balanced';
+        const scale = speed === 'reduced' ? 0 : speed === 'snappy' ? 0.7 : speed === 'expressive' ? 1.35 : 1;
+        previewMorphBtn.dataset.morphState = 'busy';
+        morphTimerA = setTimeout(() => {
+          previewMorphBtn.dataset.morphState = 'done';
+          morphTimerB = setTimeout(() => {
+            previewMorphBtn.dataset.morphState = 'idle';
+          }, Math.max(900, Math.round(1350 * Math.max(0.7, scale))));
+        }, Math.max(120, Math.round(380 * Math.max(0.35, scale))));
+      });
+    }
 
     // ── Keyboard Shortcuts bindings ──
     root.querySelector('#btnStLaunchCommandPalette')?.addEventListener('click', () => {
@@ -1796,7 +2129,7 @@ export class SettingsController {
       try {
         const snapshot = {
           exportedAt: new Date().toISOString(),
-          theme: safeStorageGet(STORAGE_KEYS.THEME, 'dark'),
+          theme: safeStorageGet(STORAGE_KEYS.THEME, 'light'),
           agentPrefs: this.studio.agentPrefs,
           systemBase: this.studio.skillManager.baseInstructions,
           skills: this.studio.skillManager.skills.map(({ id, name, enabled, builtin, source, description, prompt }) => ({

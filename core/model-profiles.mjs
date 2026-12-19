@@ -206,8 +206,8 @@ export function inferModelReliabilityTier({
     return MODEL_TIERS.HIGH;
   }
 
-  // Large 70B+ local or strong mid-tier cloud models -> MEDIUM
-  if (paramsB !== null && paramsB >= 70) {
+  // Capable 30B+ local (e.g. Qwen3/4 32B/35B, 70B+) or strong mid-tier cloud models -> MEDIUM
+  if (paramsB !== null && paramsB >= 30) {
     return MODEL_TIERS.MEDIUM;
   }
   if (
@@ -217,8 +217,8 @@ export function inferModelReliabilityTier({
     return MODEL_TIERS.MEDIUM;
   }
 
-  // Local small/unknown models (including Strata <=32B, Ollama, gyro-gyro-s, etc.) -> LOW
-  if (local || (paramsB !== null && paramsB <= 32)) {
+  // Smaller local/unknown models (<=24B, Ollama 7B/14B, gyro-s, etc.) -> LOW
+  if (local || (paramsB !== null && paramsB <= 24)) {
     return MODEL_TIERS.LOW;
   }
 

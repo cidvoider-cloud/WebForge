@@ -10,6 +10,9 @@
 import { safeStorageGet, safeStorageSet } from './storage.mjs';
 
 export const DEMO_THUMBNAIL_MAP = {
+  'demo-kinetix-cloud-mix': '/assets/demos/kinetix-mix-hero.png',
+  'demo-kuro-roasters': '/assets/demos/kuro-hero.png',
+  'demo-pulsegrid-cloud': '/assets/demos/pulsegrid-hero.png',
   'demo-kinetix-saas': '/assets/demos/saas-hero.jpg',
   'demo-maison-vera': '/assets/demos/vera-hero.jpg',
   'demo-valkyr-motors': '/assets/demos/valkyr-hero.jpg',

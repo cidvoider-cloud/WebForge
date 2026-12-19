@@ -13,9 +13,67 @@ export const MOTION_TIMINGS = Object.freeze({
   STANDARD_OPEN_MS: 220,
   PALETTE_OPEN_MS: 85,
   STAGGER_STEP_MS: 36,
-  STAGGER_MAX_MS: 320,
+  STAGGER_MAX_MS: 260,
   DOHERTY_BUDGET_MS: 100,
 });
+
+export const MOTION_SPEED_SCALES = Object.freeze({
+  snappy: 0.7,
+  balanced: 1.0,
+  expressive: 1.35,
+  reduced: 0,
+});
+
+export const MOTION_SPEED_EVENT = 'wf:motion-speed-change';
+
+export function normalizeMotionSpeed(raw) {
+  if (raw === 'snappy' || raw === 'balanced' || raw === 'expressive' || raw === 'reduced') {
+    return raw;
+  }
+  return 'balanced';
+}
+
+export function getSavedMotionSpeed() {
+  if (typeof localStorage === 'undefined') return 'balanced';
+  try {
+    return normalizeMotionSpeed(localStorage.getItem('wf_motion_speed'));
+  } catch {
+    return 'balanced';
+  }
+}
+
+export function getActiveMotionSpeed() {
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.motionSpeed) {
+    return normalizeMotionSpeed(document.documentElement.dataset.motionSpeed);
+  }
+  return getSavedMotionSpeed();
+}
+
+export function getEffectiveMotionScale() {
+  if (osPrefersReducedMotion()) return 0;
+  const speed = getActiveMotionSpeed();
+  return MOTION_SPEED_SCALES[speed] ?? 1;
+}
+
+export function applyMotionSpeed(speed, { persist = true } = {}) {
+  const normalized = normalizeMotionSpeed(speed);
+  const scale = osPrefersReducedMotion() ? 0 : (MOTION_SPEED_SCALES[normalized] ?? 1);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.motionSpeed = normalized;
+    document.documentElement.style.setProperty('--wf-motion-scale', String(scale));
+  }
+  if (persist && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem('wf_motion_speed', normalized);
+    } catch {
+      // ignore storage restriction
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(MOTION_SPEED_EVENT, { detail: { speed: normalized, scale } }));
+  }
+  return normalized;
+}
 
 /**
  * Principle 13 — Rubber banding:
@@ -37,10 +95,12 @@ export function computeRubberBandOffset(drag = 0, size = 320, factor = 0.55) {
  * Returns per-item delay in milliseconds, capped so long lists stay snappy.
  */
 export function computeStaggerDelayMs(index = 0, { stepMs = MOTION_TIMINGS.STAGGER_STEP_MS, maxTotalMs = MOTION_TIMINGS.STAGGER_MAX_MS } = {}) {
+  const scale = getEffectiveMotionScale();
+  if (scale <= 0) return 0;
   const idx = Math.max(0, Math.floor(Number(index) || 0));
   const step = Math.max(0, Number(stepMs) || 0);
   const cap = Math.max(0, Number(maxTotalMs) || 0);
-  return Math.min(idx * step, cap);
+  return Math.round(Math.min(idx * step, cap) * scale);
 }
 
 /**
@@ -61,16 +121,24 @@ export function computeTriggerTransformOrigin(triggerRect, panelRect) {
   return `${Math.round(clampedX)}px ${Math.round(clampedY)}px`;
 }
 
-/**
- * Check user's prefers-reduced-motion preference safely (works in Node tests too).
- */
-export function prefersReducedMotion() {
+export function osPrefersReducedMotion() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
   try {
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   } catch {
     return false;
   }
+}
+
+/**
+ * Check user's prefers-reduced-motion preference OR WebForge's Reduced motion setting.
+ */
+export function prefersReducedMotion() {
+  if (osPrefersReducedMotion()) return true;
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.motionSpeed === 'reduced') {
+    return true;
+  }
+  return false;
 }
 
 const dialogCloseTimers = new WeakMap();
@@ -142,12 +210,13 @@ export function closeDialogFast(dialogEl, { closeMs = MOTION_TIMINGS.FAST_CLOSE_
   dialogEl.classList.remove('wf-dialog-open');
   dialogEl.classList.add('wf-dialog-closing');
 
+  const scaledCloseMs = Math.max(40, Math.round(closeMs * getEffectiveMotionScale()));
   const timer = setTimeout(() => {
     dialogCloseTimers.delete(dialogEl);
     dialogEl.classList.remove('wf-dialog-closing');
     if (dialogEl.open) dialogEl.close();
     if (typeof onClosed === 'function') onClosed();
-  }, closeMs);
+  }, scaledCloseMs);
 
   dialogCloseTimers.set(dialogEl, timer);
 }
@@ -284,9 +353,11 @@ export function attachInteractiveCardTilt(cardEl, { maxTilt = 5 } = {}) {
  * Positions and glides a shared `.wf-tab-glider` pill behind the currently active
  * segmented tab inside `containerEl` using compositor transforms.
  */
-export function syncSlidingTabIndicator(containerEl, activeSelector = '.active') {
+export function syncSlidingTabIndicator(containerEl, activeTarget = '.active') {
   if (!containerEl || typeof containerEl.querySelector !== 'function') return;
-  const activeTab = containerEl.querySelector(activeSelector);
+  const activeTab = typeof activeTarget === 'string'
+    ? containerEl.querySelector(activeTarget)
+    : activeTarget;
   let glider = containerEl.querySelector(':scope > .wf-tab-glider');
 
   if (!activeTab) {

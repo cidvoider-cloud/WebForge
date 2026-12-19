@@ -20,8 +20,32 @@ import {
   renderResolvedAlertBanner,
 } from './wrappers.mjs';
 
-const LOCAL_PROVIDER_TYPES = new Set(['lmstudio', 'ollama', 'strata', 'local', 'vllm', 'llamacpp']);
+const LOCAL_PROVIDER_TYPES = new Set([
+  'lmstudio',
+  'ollama',
+  'strata',
+  'unsloth-studio',
+  'litellm',
+  'omlx',
+  'rapid-mlx',
+  'gpustack',
+  'comfyui',
+  'local',
+  'vllm',
+  'llamacpp',
+]);
 const SIMULATION_KEY_VALUE = 'wf-sim-local';
+
+export function isSafeHttpsUrl(urlStr = '') {
+  const raw = String(urlStr || '').trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Resolves a human-friendly provider label & endpoint from provider state + presets.
@@ -32,6 +56,10 @@ export function resolveProviderMeta(provider = null, presets = {}) {
   const isSimulated = String(provider?.apiKey || '').trim().toLowerCase() === SIMULATION_KEY_VALUE;
   const isLocal = Boolean(isSimulated || preset.isLocal || preset.group === 'local' || LOCAL_PROVIDER_TYPES.has(type));
   const needsKey = Boolean(!isSimulated && (preset.requiresKey ?? preset.needsKey ?? !isLocal) && !isLocal);
+  const rawKeyUrl = String(preset.apiKeyUrl || '').trim();
+  const apiKeyUrl = needsKey && isSafeHttpsUrl(rawKeyUrl) ? rawKeyUrl : '';
+  const rawDocsUrl = String(preset.docsUrl || '').trim();
+  const docsUrl = isSafeHttpsUrl(rawDocsUrl) ? rawDocsUrl : '';
   const providerName = isSimulated
     ? `${String(preset.name || type || 'Local').trim()} (Simulated)`
     : String(preset.name || type || 'AI Provider').trim();
@@ -47,6 +75,9 @@ export function resolveProviderMeta(provider = null, presets = {}) {
     isLocal,
     isSimulated,
     needsKey,
+    requiresKey: needsKey,
+    apiKeyUrl,
+    docsUrl,
     hasApiKey: Boolean(String(provider?.apiKey || '').trim()),
   };
 }
@@ -66,6 +97,8 @@ export function inspectProviderReadiness(provider = null, presets = {}) {
       providerName: 'AI Provider',
       endpointUrl: '',
       needsKey: true,
+      requiresKey: true,
+      apiKeyUrl: '',
       isLocal: false,
       reason: 'Connect a local runtime (LM Studio, Ollama, Strata) or add a cloud API key to start building.',
     };
@@ -78,6 +111,8 @@ export function inspectProviderReadiness(provider = null, presets = {}) {
       providerName: meta.providerName,
       endpointUrl: '',
       needsKey: true,
+      requiresKey: true,
+      apiKeyUrl: meta.apiKeyUrl,
       isLocal: false,
       reason: `Add an API key for ${meta.providerName} to run builds and edits.`,
     };
@@ -89,7 +124,9 @@ export function inspectProviderReadiness(provider = null, presets = {}) {
       code: meta.isLocal ? ERROR_CODES.LOCAL_RUNTIME_OFFLINE : ERROR_CODES.NO_PROVIDER_KEY,
       providerName: meta.providerName,
       endpointUrl: meta.isLocal ? meta.endpointUrl : '',
-      needsKey: !meta.isLocal,
+      needsKey: meta.needsKey,
+      requiresKey: meta.needsKey,
+      apiKeyUrl: meta.apiKeyUrl,
       isLocal: meta.isLocal,
       reason: meta.isLocal
         ? `No model loaded from ${meta.providerName}. Start your local server and select a model.`
@@ -103,6 +140,8 @@ export function inspectProviderReadiness(provider = null, presets = {}) {
     providerName: meta.providerName,
     endpointUrl: meta.endpointUrl,
     needsKey: false,
+    requiresKey: meta.needsKey,
+    apiKeyUrl: meta.apiKeyUrl,
     isLocal: meta.isLocal,
     reason: '',
   };
@@ -117,12 +156,17 @@ export function renderComposerConnectBanner(readiness) {
   const endpointHtml = readiness.endpointUrl
     ? ` <span class="wf-mono">${escapeHtml(readiness.endpointUrl)}</span>`
     : '';
+  const getKeyHtml =
+    readiness.needsKey && isSafeHttpsUrl(readiness.apiKeyUrl)
+      ? `<a class="wf-btn wf-btn-xs" href="${escapeHtml(readiness.apiKeyUrl)}" target="_blank" rel="noopener noreferrer" data-composer-connect="get-key">Get API key ↗</a>`
+      : '';
   return `
     <div class="wf-connect-card wf-composer-connect-card" data-pattern="AI-09" data-error-code="${escapeHtml(readiness.code || '')}">
       <div class="wf-composer-connect-head">
         <span class="wf-connect-title">${escapeHtml(readiness.needsKey ? `Connect ${readiness.providerName}` : `${readiness.providerName} not ready`)}</span>
         <div class="wf-actions-row">
           <button type="button" class="wf-btn wf-btn-xs wf-btn-primary" data-composer-connect="primary">${escapeHtml(primaryLabel)}</button>
+          ${getKeyHtml}
           <button type="button" class="wf-btn wf-btn-xs" data-composer-connect="simulate">Use Simulation Key</button>
           <button type="button" class="wf-btn wf-btn-xs wf-btn-ghost" data-composer-connect="switch-model">Switch model</button>
         </div>

@@ -27,12 +27,12 @@ export const WATERMELON_BLOCK_CATEGORIES = Object.freeze([
   { id: 'hero', label: 'Hero', slot: 'hero' },
   { id: 'navigation', label: 'Navigation', slot: 'navbar' },
   { id: 'feature', label: 'Feature', slot: 'features' },
-  { id: 'bento', label: 'Bento', slot: 'features' },
-  { id: 'pricing', label: 'Pricing', slot: 'cards' },
-  { id: 'testimonials', label: 'Testimonials', slot: 'cards' },
-  { id: 'stats', label: 'Stats', slot: 'cards' },
+  { id: 'bento', label: 'Bento', slot: 'cards' },
+  { id: 'pricing', label: 'Pricing', slot: 'pricing' },
+  { id: 'testimonials', label: 'Testimonials', slot: 'proof' },
+  { id: 'stats', label: 'Stats', slot: 'benchmark' },
   { id: 'cta', label: 'CTA', slot: 'cta' },
-  { id: 'faq', label: 'FAQ', slot: 'features' },
+  { id: 'faq', label: 'FAQ', slot: 'faq' },
   { id: 'footer', label: 'Footer', slot: 'footer' },
   { id: 'auth', label: 'Auth', slot: 'cards' },
   { id: 'announcement', label: 'Announcement', slot: 'navbar' },
@@ -570,7 +570,11 @@ export function getWatermelonBlockCategoryForSlot(slotId = '') {
     navbar: 'navigation',
     hero: 'hero',
     features: 'feature',
-    cards: 'pricing',
+    cards: 'bento',
+    benchmark: 'stats',
+    pricing: 'pricing',
+    proof: 'testimonials',
+    faq: 'faq',
     cta: 'cta',
     footer: 'footer',
   };
@@ -578,7 +582,7 @@ export function getWatermelonBlockCategoryForSlot(slotId = '') {
 }
 
 /**
- * Maps a Watermelon Block category back into one of Prompt Studio's 6 Mix & Match slots.
+ * Maps a Watermelon Block category back into one of Prompt Studio's Mix & Match slots.
  */
 export function mapBlockCategoryToSlot(blockCategory = '', fallbackCategory = '') {
   const found = WATERMELON_BLOCK_CATEGORIES.find((b) => b.id === String(blockCategory || '').toLowerCase());
@@ -587,8 +591,12 @@ export function mapBlockCategoryToSlot(blockCategory = '', fallbackCategory = ''
   if (hay === 'navbar' || hay === 'navigation') return 'navbar';
   if (hay === 'hero') return 'hero';
   if (hay === 'footer') return 'footer';
-  if (hay === 'pricing' || hay === 'cards' || hay === 'tables') return 'cards';
-  if (hay === 'buttons' || hay === 'forms' || hay === 'alerts') return 'cta';
+  if (hay === 'pricing') return 'pricing';
+  if (hay === 'testimonials' || hay === 'proof') return 'proof';
+  if (hay === 'stats' || hay === 'benchmark' || hay === 'tables') return 'benchmark';
+  if (hay === 'faq') return 'faq';
+  if (hay === 'cards' || hay === 'bento' || hay === 'widget') return 'cards';
+  if (hay === 'buttons' || hay === 'forms' || hay === 'alerts' || hay === 'cta') return 'cta';
   return 'features';
 }
 

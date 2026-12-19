@@ -4,6 +4,7 @@
 
 export const STORAGE_KEYS = {
   THEME: 'wf_theme',
+  MOTION_SPEED: 'wf_motion_speed',
   LAYOUT: 'wf_studio_layout',
   PROVIDER: 'wf_provider',
   SKILLS: 'wf_skills',

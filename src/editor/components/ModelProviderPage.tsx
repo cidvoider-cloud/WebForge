@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FlaskConical,
+  KeyRound,
   Loader2,
   Plus,
   RefreshCw,
@@ -22,6 +23,9 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { LookSelectPopover } from "@/editor/components/LookSelectPopover";
+import { MorphActionButton, useMorphActionState } from "@/editor/components/MorphActionButton";
+import { ProviderLogo } from "@/editor/components/ProviderLogo";
+import { useMotionProfile } from "@/editor/lib/motion-presets";
 import {
   filterAndGroupProviderModels,
   filterAndGroupProviders,
@@ -38,7 +42,7 @@ import {
   type ProviderProtocolId,
   type ProxyMode,
 } from "@/editor/lib/model-provider";
-import type { SelectOptionItem } from "@/editor/lib/shell-state";
+import { isSafeHttpsUrl, type SelectOptionItem } from "@/editor/lib/shell-state";
 import { cn } from "@/lib/utils";
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
@@ -82,10 +86,15 @@ export interface ModelProviderActions {
     providerId: string,
     input: { id: string; name: string; contextLength: number }
   ) => void;
+  onActivateProvider?: (providerId: string) => void;
   onUpdateModelSettings: (
     providerId: string,
     modelId: string,
-    patch: { name?: string; contextLength?: number }
+    patch: {
+      name?: string;
+      contextLength?: number;
+      capabilities?: { vision?: boolean; reasoning?: boolean; tools?: boolean };
+    }
   ) => void;
   onRemoveModel: (providerId: string, modelId: string) => void;
 }
@@ -249,8 +258,14 @@ export function ModelProviderPage({
     [active?.models, modelQuery, modelFilter]
   );
 
+  const profile = useMotionProfile();
+  const checkMorph = useMorphActionState(1800);
+  const syncMorph = useMorphActionState(1800);
+
   const isChecking = Boolean(active && snapshot.checkingProviderId === active.id);
   const isSyncing = Boolean(active && snapshot.syncingProviderId === active.id);
+  const checkPhase = isChecking ? "busy" : checkMorph.phase;
+  const syncPhase = isSyncing ? "busy" : syncMorph.phase;
   const checkStatus = useMemo(
     () => formatProviderCheckStatus(active?.lastCheck, isChecking),
     [active?.lastCheck, isChecking]
@@ -334,16 +349,16 @@ export function ModelProviderPage({
 
   return (
     <div
-      className="flex flex-col gap-5 text-zinc-900 dark:text-zinc-100"
+      className="flex flex-col gap-5 text-slate-900 dark:text-zinc-100"
       data-testid="model-provider-page"
     >
       {/* Page Header */}
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+          <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
             Model Provider
           </h1>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          <p className="text-xs text-slate-600 dark:text-zinc-400">
             Connect local runtimes, cloud APIs, or OpenAI-compatible gateways
             and sync their model catalogs.
           </p>
@@ -351,10 +366,10 @@ export function ModelProviderPage({
         <button
           aria-expanded={showAddProvider}
           className={cn(
-            "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+            "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
             showAddProvider
-              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-              : "bg-black/5 text-zinc-700 hover:bg-black/10 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15"
+              ? "bg-blue-950 text-white dark:bg-zinc-100 dark:text-zinc-900"
+              : "bg-white text-slate-800 shadow-[0_1px_2px_rgb(15_23_42/0.06)] ring-1 ring-slate-900/12 hover:bg-slate-50 hover:text-slate-950 dark:bg-white/10 dark:text-zinc-200 dark:shadow-none dark:ring-0 dark:hover:bg-white/15"
           )}
           data-testid="btn-add-provider"
           onClick={() => {
@@ -373,8 +388,8 @@ export function ModelProviderPage({
       </header>
 
       {/* Mobile / Compact Provider Picker (Zero native <select>) */}
-      <div className="flex items-center justify-between gap-2 rounded-2xl bg-white p-3 ring-1 ring-black/10 lg:hidden dark:bg-zinc-900 dark:ring-white/10">
-        <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+      <div className="flex items-center justify-between gap-2 rounded-2xl bg-white p-3 shadow-[0_1px_3px_rgb(15_23_42/0.06)] ring-1 ring-slate-900/10 lg:hidden dark:bg-zinc-900 dark:shadow-none dark:ring-white/10">
+        <span className="text-xs font-medium text-slate-600 dark:text-zinc-400">
           Provider
         </span>
         <LookSelectPopover
@@ -392,20 +407,20 @@ export function ModelProviderPage({
         {/* LEFT RAIL: Provider Directory */}
         <aside
           aria-label="Provider directory"
-          className="hidden flex-col overflow-hidden rounded-2xl bg-white ring-1 ring-black/10 lg:flex dark:bg-zinc-900 dark:ring-white/10"
+          className="hidden flex-col overflow-hidden rounded-2xl bg-white shadow-[0_1px_3px_rgb(15_23_42/0.06),0_6px_18px_-8px_rgb(15_23_42/0.08)] ring-1 ring-slate-900/10 lg:flex dark:bg-zinc-900 dark:shadow-none dark:ring-white/10"
           data-testid="provider-directory"
         >
           {/* Search + Filter Pills */}
-          <div className="space-y-2.5 border-b border-black/5 p-3 dark:border-white/5">
+          <div className="space-y-2.5 border-b border-slate-200/80 p-3 dark:border-white/5">
             <div className="relative flex items-center">
               <Search
                 aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 size-3.5 text-zinc-400"
+                className="pointer-events-none absolute left-2.5 size-3.5 text-slate-500 dark:text-zinc-400"
                 strokeWidth={2}
               />
               <input
                 aria-label="Search providers"
-                className="h-8 w-full rounded-full bg-black/5 pl-8 pr-7 text-xs text-zinc-900 placeholder:text-zinc-400 outline-hidden transition-colors duration-150 focus:ring-2 focus:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                className="h-8 w-full rounded-full bg-slate-100/90 pl-8 pr-7 text-xs text-slate-900 ring-1 ring-slate-900/10 placeholder:text-slate-500 outline-hidden transition-colors duration-150 focus:bg-white focus:ring-2 focus:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-100 dark:ring-0 dark:placeholder:text-zinc-500 dark:focus:bg-white/5 dark:focus:ring-zinc-400/50"
                 data-testid="provider-search-input"
                 onChange={(e) => setProviderQuery(e.target.value)}
                 placeholder="Search providers..."
@@ -415,7 +430,7 @@ export function ModelProviderPage({
               {providerQuery && (
                 <button
                   aria-label="Clear provider search"
-                  className="absolute right-2 inline-flex size-4 items-center justify-center rounded-full text-zinc-400 hover:bg-black/10 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                  className="absolute right-2 inline-flex size-4 items-center justify-center rounded-full text-slate-500 hover:bg-slate-900/10 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-200"
                   onClick={() => setProviderQuery("")}
                   type="button"
                 >
@@ -426,7 +441,7 @@ export function ModelProviderPage({
 
             <div
               aria-label="Filter providers"
-              className="grid grid-cols-4 gap-0.5 rounded-full bg-black/5 p-0.5 dark:bg-white/5"
+              className="grid grid-cols-4 gap-0.5 rounded-full bg-slate-200/75 p-0.5 dark:bg-white/5"
               role="group"
             >
               {PROVIDER_FILTERS.map((f) => {
@@ -435,16 +450,24 @@ export function ModelProviderPage({
                   <button
                     aria-pressed={selected}
                     className={cn(
-                      "h-6 rounded-full text-[11px] font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                      "relative h-6 rounded-full text-[11px] font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                       selected
-                        ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100"
-                        : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                        ? "font-semibold text-blue-950 dark:font-medium dark:text-zinc-100"
+                        : "text-slate-600 hover:text-slate-950 dark:text-zinc-400 dark:hover:text-zinc-200"
                     )}
                     key={f.id}
                     onClick={() => setProviderFilter(f.id)}
                     type="button"
                   >
-                    {f.label}
+                    {selected && (
+                      <motion.span
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgb(15_23_42/0.12)] ring-1 ring-slate-900/10 dark:bg-zinc-800 dark:shadow-none dark:ring-0"
+                        layoutId="mp-provider-filter-pill"
+                        transition={profile.springGlider}
+                      />
+                    )}
+                    <span className="relative z-10">{f.label}</span>
                   </button>
                 );
               })}
@@ -455,12 +478,12 @@ export function ModelProviderPage({
           <div className="max-h-[calc(100vh-240px)] space-y-3 overflow-y-auto p-2">
             {providerSections.length === 0 ? (
               <div className="px-2 py-8 text-center">
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="text-xs text-slate-600 dark:text-zinc-400">
                   No matching providers
                 </p>
                 {(providerQuery || providerFilter !== "all") && (
                   <button
-                    className="mt-2 rounded-full bg-black/5 px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-black/10 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15"
+                    className="mt-2 rounded-full bg-slate-200/80 px-2.5 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-300/80 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15"
                     onClick={() => {
                       setProviderQuery("");
                       setProviderFilter("all");
@@ -474,7 +497,7 @@ export function ModelProviderPage({
             ) : (
               providerSections.map((section) => (
                 <div className="space-y-0.5" key={section.id}>
-                  <div className="px-2 pb-1 pt-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                  <div className="px-2 pb-1 pt-1 text-[11px] font-semibold text-slate-500 dark:font-medium dark:text-zinc-500">
                     {section.label}
                   </div>
                   {section.providers.map((p) => {
@@ -483,30 +506,28 @@ export function ModelProviderPage({
                       <button
                         aria-current={isSelected ? "true" : undefined}
                         className={cn(
-                          "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                          "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                           isSelected
-                            ? "bg-zinc-100 font-medium text-zinc-900 dark:bg-white/10 dark:text-zinc-100"
-                            : "text-zinc-600 hover:bg-zinc-100/80 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/5 dark:hover:text-zinc-100"
+                            ? "bg-blue-950/[0.08] font-semibold text-blue-950 ring-1 ring-blue-950/15 dark:bg-white/10 dark:font-medium dark:text-zinc-100 dark:ring-0"
+                            : "text-slate-700 hover:bg-slate-100 hover:text-slate-950 dark:text-zinc-300 dark:hover:bg-white/5 dark:hover:text-zinc-100"
                         )}
                         data-provider-id={p.id}
                         key={p.id}
                         onClick={() => actions.onSelectProvider(p.id)}
                         type="button"
                       >
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "inline-flex size-6 shrink-0 items-center justify-center rounded-lg font-mono text-[10px] font-semibold ring-1",
-                            isSelected
-                              ? "bg-zinc-900 text-white ring-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:ring-zinc-100"
-                              : "bg-black/5 text-zinc-700 ring-black/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10"
-                          )}
-                        >
-                          {p.logoCode.slice(0, 2)}
-                        </span>
+                        <ProviderLogo
+                          logoCode={p.logoCode}
+                          logoDarkUrl={p.logoDarkUrl}
+                          logoPadded={p.logoPadded}
+                          logoUrl={p.logoUrl}
+                          name={p.name}
+                          selected={isSelected}
+                          size="md"
+                        />
                         <span className="min-w-0 flex-1 truncate">{p.name}</span>
                         {p.models.length > 0 && (
-                          <span className="font-mono text-[10px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                          <span className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-zinc-500">
                             {p.models.length}
                           </span>
                         )}
@@ -666,24 +687,28 @@ export function ModelProviderPage({
           {/* CARD 1: Active Provider Configuration */}
           <section
             aria-label={`${active.name} configuration`}
-            className="rounded-2xl bg-white ring-1 ring-black/10 dark:bg-zinc-900 dark:ring-white/10"
+            className="rounded-2xl bg-white shadow-[0_1px_3px_rgb(15_23_42/0.06),0_6px_18px_-8px_rgb(15_23_42/0.08)] ring-1 ring-slate-900/10 dark:bg-zinc-900 dark:shadow-none dark:ring-white/10"
             data-testid="provider-detail-card"
           >
             {/* Card Header */}
-            <div className="flex items-start justify-between gap-4 border-b border-black/5 px-5 py-4 dark:border-white/5">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
               <div className="flex min-w-0 flex-1 items-start gap-3">
-                <span
-                  aria-hidden="true"
-                  className="mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-zinc-900 font-mono text-xs font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
-                >
-                  {active.logoCode.slice(0, 2)}
-                </span>
+                <ProviderLogo
+                  className="mt-0.5"
+                  logoCode={active.logoCode}
+                  logoDarkUrl={active.logoDarkUrl}
+                  logoPadded={active.logoPadded}
+                  logoUrl={active.logoUrl}
+                  name={active.name}
+                  selected
+                  size="lg"
+                />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
                       {active.name}
                     </h2>
-                    <span className="rounded-[3px] bg-black/5 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-white/10 dark:text-zinc-400">
+                    <span className="rounded-[3px] bg-slate-200/75 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-white/10 dark:font-medium dark:text-zinc-400">
                       {active.custom
                         ? "Custom"
                         : active.isLocal
@@ -702,7 +727,7 @@ export function ModelProviderPage({
                     )}
                   </div>
                   {active.hint && (
-                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
                       {active.hint}
                     </p>
                   )}
@@ -710,14 +735,32 @@ export function ModelProviderPage({
               </div>
 
               <div className="flex shrink-0 items-center gap-2 pt-0.5">
+                {active.id !== snapshot.activeProviderId &&
+                  active.models.length > 0 &&
+                  actions.onActivateProvider && (
+                    <button
+                      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-blue-950 px-3 text-xs font-medium text-white outline-hidden transition-colors duration-150 hover:bg-blue-900 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200 dark:focus-visible:ring-zinc-400/50"
+                      data-testid="btn-activate-provider"
+                      onClick={() => actions.onActivateProvider?.(active.id)}
+                      type="button"
+                    >
+                      <Check
+                        aria-hidden="true"
+                        className="size-3.5"
+                        strokeWidth={2}
+                      />
+                      <span>Use as active</span>
+                    </button>
+                  )}
+
                 <button
                   aria-expanded={showGearPanel}
                   aria-label="Provider advanced settings"
                   className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                    "inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                     showGearPanel
-                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : "bg-black/5 text-zinc-600 hover:bg-black/10 hover:text-zinc-900 dark:bg-white/5 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                      ? "bg-blue-950 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      : "bg-slate-100 text-slate-700 ring-1 ring-slate-900/10 hover:bg-slate-200/80 hover:text-slate-950 dark:bg-white/5 dark:text-zinc-300 dark:ring-0 dark:hover:bg-white/10 dark:hover:text-zinc-100"
                   )}
                   data-testid="btn-provider-gear"
                   onClick={() => setShowGearPanel((v) => !v)}
@@ -735,10 +778,10 @@ export function ModelProviderPage({
                   aria-checked={active.enabled}
                   aria-label={`Enable ${active.name}`}
                   className={cn(
-                    "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                    "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                     active.enabled
                       ? "bg-emerald-500"
-                      : "bg-zinc-300 dark:bg-zinc-700"
+                      : "bg-slate-300 dark:bg-zinc-700"
                   )}
                   data-testid="switch-provider-enable"
                   onClick={() =>
@@ -747,11 +790,11 @@ export function ModelProviderPage({
                   role="switch"
                   type="button"
                 >
-                  <span
-                    className={cn(
-                      "block size-5 rounded-full bg-white shadow-xs transition-transform duration-150",
-                      active.enabled ? "translate-x-4" : "translate-x-0"
-                    )}
+                  <motion.span
+                    animate={{ x: active.enabled ? 16 : 0 }}
+                    className="block size-5 rounded-full bg-white shadow-xs"
+                    initial={false}
+                    transition={profile.springSnappy}
                   />
                 </button>
               </div>
@@ -764,9 +807,9 @@ export function ModelProviderPage({
                   animate={{ opacity: 1, y: 0 }}
                   className="border-b border-black/5 bg-zinc-50/70 dark:border-white/5 dark:bg-zinc-950/40"
                   data-testid="provider-gear-panel"
-                  exit={{ opacity: 0, y: -4 }}
-                  initial={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: EASE_OUT }}
+                  exit={{ opacity: 0, y: -4, transition: profile.exitFast }}
+                  initial={{ opacity: 0, y: -5 }}
+                  transition={profile.springPopover}
                 >
                   <div className="space-y-4 px-5 py-4">
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -883,22 +926,22 @@ export function ModelProviderPage({
             )}
 
             {/* Configuration Rows */}
-            <div className="divide-y divide-black/5 px-5 dark:divide-white/5">
+            <div className="divide-y divide-slate-200/80 px-5 dark:divide-white/5">
               {/* Row 1: API Protocol (only when multiple protocols supported) */}
               {active.supportedProtocols.length > 1 && (
                 <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="space-y-0.5">
-                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                    <div className="text-xs font-semibold text-slate-900 dark:font-medium dark:text-zinc-100">
                       API protocol
                     </div>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    <p className="text-xs text-slate-600 dark:text-zinc-400">
                       {PROVIDER_PROTOCOL_META[active.protocol]?.description ||
                         "Select the wire format used by this endpoint."}
                     </p>
                   </div>
                   <div
                     aria-label="API protocol"
-                    className="inline-flex flex-wrap items-center gap-0.5 rounded-full bg-black/5 p-0.5 dark:bg-white/5"
+                    className="inline-flex flex-wrap items-center gap-0.5 rounded-full bg-slate-200/75 p-0.5 dark:bg-white/5"
                     role="group"
                   >
                     {active.supportedProtocols.map((protoId) => {
@@ -909,10 +952,10 @@ export function ModelProviderPage({
                         <button
                           aria-pressed={selected}
                           className={cn(
-                            "h-7 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                            "relative h-7 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                             selected
-                              ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100"
-                              : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                              ? "font-semibold text-blue-950 dark:font-medium dark:text-zinc-100"
+                              : "text-slate-600 hover:text-slate-950 dark:text-zinc-400 dark:hover:text-zinc-200"
                           )}
                           key={protoId}
                           onClick={() =>
@@ -922,7 +965,15 @@ export function ModelProviderPage({
                           }
                           type="button"
                         >
-                          {meta.label}
+                          {selected && (
+                            <motion.span
+                              aria-hidden="true"
+                              className="absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgb(15_23_42/0.12)] ring-1 ring-slate-900/10 dark:bg-zinc-800 dark:shadow-none dark:ring-0"
+                              layoutId={`mp-protocol-pill-${active.id}`}
+                              transition={profile.springGlider}
+                            />
+                          )}
+                          <span className="relative z-10">{meta.label}</span>
                         </button>
                       );
                     })}
@@ -935,12 +986,12 @@ export function ModelProviderPage({
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="space-y-0.5 sm:max-w-[260px]">
                     <label
-                      className="text-xs font-medium text-zinc-900 dark:text-zinc-100"
+                      className="text-xs font-semibold text-slate-900 dark:font-medium dark:text-zinc-100"
                       htmlFor="mpProviderApiKey"
                     >
                       API key
                     </label>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    <p className="text-xs text-slate-600 dark:text-zinc-400">
                       {active.requiresKey
                         ? "Stored locally in this browser. Never sent to WebForge servers."
                         : "Optional for local runtimes. Enter wf-sim-local to test offline."}
@@ -952,7 +1003,7 @@ export function ModelProviderPage({
                       <div className="relative flex flex-1 items-center">
                         <input
                           autoComplete="off"
-                          className="h-9 w-full rounded-lg bg-black/5 pl-3 pr-9 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 outline-hidden transition-colors focus:ring-2 focus:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                          className="h-9 w-full rounded-lg bg-slate-100/90 pl-3 pr-9 font-mono text-xs text-slate-900 ring-1 ring-slate-900/10 placeholder:text-slate-500 outline-hidden transition-colors focus:bg-white focus:ring-2 focus:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-100 dark:ring-0 dark:placeholder:text-zinc-500 dark:focus:bg-white/5 dark:focus:ring-zinc-400/50"
                           id="mpProviderApiKey"
                           onChange={(e) => {
                             const val = e.target.value;
@@ -967,7 +1018,7 @@ export function ModelProviderPage({
                         />
                         <button
                           aria-label={showSecret ? "Hide API key" : "Show API key"}
-                          className="absolute right-1.5 inline-flex size-6 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-black/5 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                          className="absolute right-1.5 inline-flex size-6 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-900/8 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-200"
                           onClick={() => setShowSecret((v) => !v)}
                           type="button"
                         >
@@ -987,46 +1038,67 @@ export function ModelProviderPage({
                         </button>
                       </div>
 
-                      <button
-                        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-zinc-900 px-3.5 text-xs font-medium text-white outline-hidden transition-colors duration-150 hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-                        data-testid="btn-check-provider"
+                      <MorphActionButton
+                        busyLabel="Checking…"
+                        className="h-9 shrink-0 rounded-full bg-blue-950 px-3.5 text-xs font-medium text-white shadow-[0_1px_2px_rgb(15_23_42/0.16)] hover:bg-blue-900 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-zinc-100 dark:text-zinc-900 dark:shadow-none dark:hover:bg-zinc-200 dark:focus-visible:ring-zinc-400/50"
+                        dataTestId="btn-check-provider"
                         disabled={isChecking}
-                        onClick={() => void actions.onCheckProvider(active.id)}
-                        type="button"
-                      >
-                        {isChecking && (
-                          <Loader2
-                            aria-hidden="true"
-                            className="size-3.5 animate-spin"
-                            strokeWidth={2}
-                          />
-                        )}
-                        <span>{isChecking ? "Checking…" : "Check"}</span>
-                      </button>
+                        errorLabel="Retry"
+                        idleLabel="Check"
+                        onClick={() =>
+                          void checkMorph.runAction(async () => {
+                            await actions.onCheckProvider(active.id);
+                          })
+                        }
+                        phase={checkPhase}
+                        successClassName="bg-emerald-600 hover:bg-emerald-600 dark:bg-emerald-400 dark:text-zinc-950"
+                        successLabel="Checked"
+                      />
                     </div>
 
-                    {/* Subrow: External Docs / Simulation Key + Check Status */}
+                    {/* Subrow: Get API key / External Docs / Simulation Key + Check Status */}
                     <div className="flex w-full flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        {(active.apiKeyUrl || active.docsUrl) && (
+                        {active.requiresKey && isSafeHttpsUrl(active.apiKeyUrl) && (
                           <a
-                            className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 underline decoration-zinc-400/50 underline-offset-2 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                            href={active.apiKeyUrl || active.docsUrl}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-full bg-blue-950/10 px-3 text-xs font-medium text-blue-950 ring-1 ring-blue-950/15 outline-hidden transition-colors duration-150 hover:bg-blue-950/15 focus-visible:ring-2 focus-visible:ring-blue-500/50 dark:bg-white/10 dark:text-zinc-100 dark:ring-white/15 dark:hover:bg-white/15"
+                            data-testid="btn-get-api-key"
+                            href={active.apiKeyUrl}
                             rel="noopener noreferrer"
                             target="_blank"
+                            title={`Open ${active.name} API key page`}
                           >
-                            <span>
-                              {active.apiKeyUrl
-                                ? "Get API key"
-                                : "Provider docs"}
-                            </span>
-                            <ExternalLink
+                            <KeyRound
                               aria-hidden="true"
                               className="size-3"
                               strokeWidth={2}
                             />
+                            <span>Get API key</span>
+                            <ExternalLink
+                              aria-hidden="true"
+                              className="size-3 opacity-75"
+                              strokeWidth={2}
+                            />
                           </a>
                         )}
+
+                        {isSafeHttpsUrl(active.docsUrl) &&
+                          active.docsUrl !== (active.requiresKey ? active.apiKeyUrl : "") && (
+                            <a
+                              className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 underline decoration-zinc-400/50 underline-offset-2 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                              data-testid="link-provider-docs"
+                              href={active.docsUrl}
+                              rel="noopener noreferrer"
+                              target="_blank"
+                            >
+                              <span>Provider docs</span>
+                              <ExternalLink
+                                aria-hidden="true"
+                                className="size-3"
+                                strokeWidth={2}
+                              />
+                            </a>
+                          )}
 
                         {active.isLocal && !active.isSimulation && (
                           <button
@@ -1135,12 +1207,12 @@ export function ModelProviderPage({
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="space-y-0.5 sm:max-w-[280px]">
                     <label
-                      className="text-xs font-medium text-zinc-900 dark:text-zinc-100"
+                      className="text-xs font-semibold text-slate-900 dark:font-medium dark:text-zinc-100"
                       htmlFor="mpProviderBaseUrl"
                     >
                       API host
                     </label>
-                    <p className="break-all font-mono text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    <p className="break-all font-mono text-[11px] leading-relaxed text-slate-600 dark:text-zinc-400">
                       {active.resolvedChatUrl
                         ? `POST ${active.resolvedChatUrl}`
                         : "Enter an endpoint URL to resolve routes."}
@@ -1150,7 +1222,7 @@ export function ModelProviderPage({
                   <div className="flex w-full flex-col gap-2 sm:max-w-[430px]">
                     <div className="flex items-center gap-2">
                       <input
-                        className="h-9 flex-1 rounded-lg bg-black/5 px-3 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 outline-hidden transition-colors focus:ring-2 focus:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                        className="h-9 flex-1 rounded-lg bg-slate-100/90 px-3 font-mono text-xs text-slate-900 ring-1 ring-slate-900/10 placeholder:text-slate-500 outline-hidden transition-colors focus:bg-white focus:ring-2 focus:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-100 dark:ring-0 dark:placeholder:text-zinc-500 dark:focus:bg-white/5 dark:focus:ring-zinc-400/50"
                         id="mpProviderBaseUrl"
                         onBlur={() =>
                           actions.onUpdateProvider(active.id, {
@@ -1174,7 +1246,7 @@ export function ModelProviderPage({
                       {isBaseUrlCustomized && (
                         <button
                           aria-label="Reset API host to default"
-                          className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-black/5 text-zinc-600 transition-colors hover:bg-black/10 hover:text-zinc-900 dark:bg-white/5 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                          className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-700 ring-1 ring-slate-900/10 transition-colors hover:bg-slate-200/80 hover:text-slate-950 dark:bg-white/5 dark:text-zinc-300 dark:ring-0 dark:hover:bg-white/10 dark:hover:text-zinc-100"
                           onClick={() => {
                             setBaseUrlDraft("");
                             actions.onUpdateProvider(active.id, {
@@ -1201,10 +1273,10 @@ export function ModelProviderPage({
                           return (
                             <button
                               className={cn(
-                                "h-6 rounded-full px-2.5 font-mono text-[11px] outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                                "h-6 rounded-full px-2.5 font-mono text-[11px] outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                                 isCurrent
-                                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                                  : "bg-black/5 text-zinc-600 hover:bg-black/10 hover:text-zinc-900 dark:bg-white/5 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                                  ? "bg-blue-950 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                                  : "bg-slate-100 text-slate-700 ring-1 ring-slate-900/10 hover:bg-slate-200/80 hover:text-slate-950 dark:bg-white/5 dark:text-zinc-300 dark:ring-0 dark:hover:bg-white/10 dark:hover:text-zinc-100"
                               )}
                               key={ep.url}
                               onClick={() => {
@@ -1230,21 +1302,21 @@ export function ModelProviderPage({
           {/* CARD 2: Models Catalog */}
           <section
             aria-label={`${active.name} models`}
-            className="rounded-2xl bg-white ring-1 ring-black/10 dark:bg-zinc-900 dark:ring-white/10"
+            className="rounded-2xl bg-white shadow-[0_1px_3px_rgb(15_23_42/0.06),0_6px_18px_-8px_rgb(15_23_42/0.08)] ring-1 ring-slate-900/10 dark:bg-zinc-900 dark:shadow-none dark:ring-white/10"
             data-testid="provider-models-card"
           >
             {/* Models Card Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/5 px-5 py-4 dark:border-white/5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
               <div>
                 <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                     Models
                   </h2>
-                  <span className="rounded-[3px] bg-black/5 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-zinc-500 dark:bg-white/10 dark:text-zinc-400">
+                  <span className="rounded-[3px] bg-slate-200/75 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-slate-700 dark:bg-white/10 dark:text-zinc-400">
                     {active.models.length}
                   </span>
                 </div>
-                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-400">
                   {active.models.length > 0
                     ? `${active.models.length} model${active.models.length === 1 ? "" : "s"} available from ${active.name}`
                     : `Sync from ${active.name} or add a model ID manually.`}
@@ -1252,28 +1324,30 @@ export function ModelProviderPage({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-black/5 px-3 text-xs font-medium text-zinc-700 outline-hidden transition-colors hover:bg-black/10 focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:opacity-50 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15"
-                  data-testid="btn-sync-models"
+                <MorphActionButton
+                  busyLabel="Syncing…"
+                  className="h-8 rounded-full bg-slate-100 px-3 text-xs font-medium text-slate-800 ring-1 ring-slate-900/10 hover:bg-slate-200/80 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-white/10 dark:text-zinc-200 dark:ring-0 dark:hover:bg-white/15"
+                  dataTestId="btn-sync-models"
                   disabled={isSyncing}
-                  onClick={() => void actions.onSyncModels(active.id)}
-                  type="button"
-                >
-                  <RefreshCw
-                    aria-hidden="true"
-                    className={cn("size-3.5", isSyncing && "animate-spin")}
-                    strokeWidth={2}
-                  />
-                  <span>{isSyncing ? "Syncing…" : "Sync models"}</span>
-                </button>
+                  idleIcon={<RefreshCw aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={2} />}
+                  idleLabel="Sync models"
+                  onClick={() =>
+                    void syncMorph.runAction(async () => {
+                      await actions.onSyncModels(active.id);
+                    })
+                  }
+                  phase={syncPhase}
+                  successClassName="bg-emerald-600 text-white ring-0 hover:bg-emerald-600 dark:bg-emerald-400 dark:text-zinc-950"
+                  successLabel="Synced"
+                />
 
                 <button
                   aria-expanded={showAddModel}
                   className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                    "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                     showAddModel
-                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : "bg-black/5 text-zinc-700 hover:bg-black/10 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15"
+                      ? "bg-blue-950 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      : "bg-slate-100 text-slate-800 ring-1 ring-slate-900/10 hover:bg-slate-200/80 hover:text-slate-950 dark:bg-white/10 dark:text-zinc-200 dark:ring-0 dark:hover:bg-white/15"
                   )}
                   data-testid="btn-add-model"
                   onClick={() => {
@@ -1402,16 +1476,16 @@ export function ModelProviderPage({
 
             {/* Search & Capability Filter Bar (Zero native <select>) */}
             {active.models.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-black/5 px-5 py-3 dark:border-white/5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200/80 px-5 py-3 dark:border-white/5">
                 <div className="relative flex min-w-[180px] flex-1 items-center">
                   <Search
                     aria-hidden="true"
-                    className="pointer-events-none absolute left-2.5 size-3.5 text-zinc-400"
+                    className="pointer-events-none absolute left-2.5 size-3.5 text-slate-500 dark:text-zinc-400"
                     strokeWidth={2}
                   />
                   <input
                     aria-label="Filter synced models"
-                    className="h-8 w-full rounded-full bg-black/5 pl-8 pr-7 text-xs text-zinc-900 placeholder:text-zinc-400 outline-hidden focus:ring-2 focus:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                    className="h-8 w-full rounded-full bg-slate-100/90 pl-8 pr-7 text-xs text-slate-900 ring-1 ring-slate-900/10 placeholder:text-slate-500 outline-hidden focus:bg-white focus:ring-2 focus:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-100 dark:ring-0 dark:placeholder:text-zinc-500 dark:focus:bg-white/5 dark:focus:ring-zinc-400/50"
                     data-testid="model-search-input"
                     onChange={(e) => setModelQuery(e.target.value)}
                     placeholder="Filter models by name or ID..."
@@ -1421,7 +1495,7 @@ export function ModelProviderPage({
                   {modelQuery && (
                     <button
                       aria-label="Clear model filter"
-                      className="absolute right-2 inline-flex size-4 items-center justify-center rounded-full text-zinc-400 hover:bg-black/10 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                      className="absolute right-2 inline-flex size-4 items-center justify-center rounded-full text-slate-500 hover:bg-slate-900/10 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-200"
                       onClick={() => setModelQuery("")}
                       type="button"
                     >
@@ -1432,7 +1506,7 @@ export function ModelProviderPage({
 
                 <div
                   aria-label="Filter models by capability"
-                  className="inline-flex items-center gap-0.5 rounded-full bg-black/5 p-0.5 dark:bg-white/5"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-slate-200/75 p-0.5 dark:bg-white/5"
                   role="group"
                 >
                   {MODEL_CAPABILITY_FILTERS.map((f) => {
@@ -1441,10 +1515,10 @@ export function ModelProviderPage({
                       <button
                         aria-pressed={selected}
                         className={cn(
-                          "h-7 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                          "h-7 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                           selected
-                            ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100"
-                            : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                            ? "bg-white font-semibold text-blue-950 shadow-[0_1px_2px_rgb(15_23_42/0.12)] ring-1 ring-slate-900/10 dark:bg-zinc-800 dark:font-medium dark:text-zinc-100 dark:shadow-none dark:ring-0"
+                            : "text-slate-600 hover:text-slate-950 dark:text-zinc-400 dark:hover:text-zinc-200"
                         )}
                         data-model-cap-filter={f.id}
                         key={f.id}
@@ -1465,31 +1539,33 @@ export function ModelProviderPage({
                 <div className="flex flex-col items-center justify-center py-8 text-center">
                   <span
                     aria-hidden="true"
-                    className="mb-2.5 inline-flex size-10 items-center justify-center rounded-2xl bg-black/5 text-zinc-500 dark:bg-white/5 dark:text-zinc-400"
+                    className="mb-2.5 inline-flex size-10 items-center justify-center rounded-2xl bg-slate-100 text-slate-600 ring-1 ring-slate-900/10 dark:bg-white/5 dark:text-zinc-400 dark:ring-0"
                   >
                     <Cpu className="size-5" strokeWidth={1.75} />
                   </span>
-                  <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  <p className="text-sm font-semibold text-slate-900 dark:font-medium dark:text-zinc-100">
                     No models synced yet
                   </p>
-                  <p className="mt-1 max-w-xs text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-1 max-w-xs text-xs text-slate-600 dark:text-zinc-400">
                     {active.isLocal
                       ? "Start your local server or enable the Simulation Key, then sync available models."
                       : "Enter your API key above and sync models from this provider."}
                   </p>
-                  <button
-                    className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                  <MorphActionButton
+                    busyLabel="Syncing…"
+                    className="mt-4 h-8 rounded-full bg-blue-950 px-3.5 text-xs font-medium text-white shadow-[0_1px_2px_rgb(15_23_42/0.16)] hover:bg-blue-900 dark:bg-zinc-100 dark:text-zinc-900 dark:shadow-none dark:hover:bg-zinc-200"
                     disabled={isSyncing}
-                    onClick={() => void actions.onSyncModels(active.id)}
-                    type="button"
-                  >
-                    <RefreshCw
-                      aria-hidden="true"
-                      className={cn("size-3.5", isSyncing && "animate-spin")}
-                      strokeWidth={2}
-                    />
-                    <span>{isSyncing ? "Syncing…" : "Sync models"}</span>
-                  </button>
+                    idleIcon={<RefreshCw aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={2} />}
+                    idleLabel="Sync models"
+                    onClick={() =>
+                      void syncMorph.runAction(async () => {
+                        await actions.onSyncModels(active.id);
+                      })
+                    }
+                    phase={syncPhase}
+                    successClassName="bg-emerald-600 hover:bg-emerald-600 dark:bg-emerald-400 dark:text-zinc-950"
+                    successLabel="Synced"
+                  />
                 </div>
               ) : modelGroupsResult.totalMatched === 0 ? (
                 <div className="flex flex-col items-center justify-center py-8 text-center">
@@ -1679,7 +1755,10 @@ export function ModelProviderPage({
                                   </div>
 
                                   {isEditing && (
-                                    <div className="mx-2 mb-2 mt-1 rounded-2xl bg-zinc-50 p-3 ring-1 ring-black/10 dark:bg-zinc-950/60 dark:ring-white/10">
+                                    <div
+                                      className="mx-2 mb-2 mt-1 space-y-3 rounded-2xl bg-zinc-50 p-3 ring-1 ring-black/10 dark:bg-zinc-950/60 dark:ring-white/10"
+                                      data-testid={`model-edit-panel-${m.id}`}
+                                    >
                                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                         <div className="flex flex-col gap-1">
                                           <label
@@ -1689,6 +1768,7 @@ export function ModelProviderPage({
                                             Display name
                                           </label>
                                           <input
+                                            aria-label="Model display name"
                                             className="h-8 w-full rounded-lg bg-white px-2.5 text-xs text-zinc-900 ring-1 ring-black/10 outline-hidden focus:ring-2 focus:ring-zinc-400/50 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-white/10"
                                             id={`editModelName-${m.id}`}
                                             onChange={(e) => {
@@ -1715,6 +1795,7 @@ export function ModelProviderPage({
                                             Context window (tokens)
                                           </label>
                                           <input
+                                            aria-label="Model context window"
                                             className="h-8 w-full rounded-lg bg-white px-2.5 font-mono text-xs tabular-nums text-zinc-900 ring-1 ring-black/10 outline-hidden focus:ring-2 focus:ring-zinc-400/50 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-white/10"
                                             id={`editModelCtx-${m.id}`}
                                             min={2048}
@@ -1741,6 +1822,86 @@ export function ModelProviderPage({
                                             value={editModelCtx}
                                           />
                                         </div>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                        <div
+                                          aria-label="Model capabilities"
+                                          className="flex flex-wrap items-center gap-1.5"
+                                          role="group"
+                                        >
+                                          {(
+                                            [
+                                              {
+                                                key: "vision" as const,
+                                                label: "Vision",
+                                                icon: Eye,
+                                              },
+                                              {
+                                                key: "reasoning" as const,
+                                                label: "Reasoning",
+                                                icon: Brain,
+                                              },
+                                              {
+                                                key: "tools" as const,
+                                                label: "Tools",
+                                                icon: Wrench,
+                                              },
+                                            ] as const
+                                          ).map((cap) => {
+                                            const enabled = Boolean(caps[cap.key]);
+                                            const Icon = cap.icon;
+                                            return (
+                                              <button
+                                                aria-pressed={enabled}
+                                                className={cn(
+                                                  "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                                                  enabled
+                                                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                                                    : "bg-black/5 text-zinc-600 hover:bg-black/10 hover:text-zinc-900 dark:bg-white/5 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                                                )}
+                                                data-testid={`toggle-cap-${cap.key}`}
+                                                key={cap.key}
+                                                onClick={() =>
+                                                  actions.onUpdateModelSettings(
+                                                    active.id,
+                                                    m.id,
+                                                    {
+                                                      capabilities: {
+                                                        vision: Boolean(caps.vision),
+                                                        reasoning: Boolean(caps.reasoning),
+                                                        tools: Boolean(caps.tools),
+                                                        [cap.key]: !enabled,
+                                                      },
+                                                    }
+                                                  )
+                                                }
+                                                type="button"
+                                              >
+                                                <Icon
+                                                  aria-hidden="true"
+                                                  className="size-3"
+                                                  strokeWidth={2}
+                                                />
+                                                <span>{cap.label}</span>
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+
+                                        <button
+                                          className="inline-flex h-7 items-center gap-1 rounded-full bg-black/5 px-3 text-xs font-medium text-zinc-700 outline-hidden transition-colors hover:bg-black/10 hover:text-zinc-900 focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15"
+                                          data-testid="btn-model-edit-done"
+                                          onClick={() => setEditingModelId(null)}
+                                          type="button"
+                                        >
+                                          <Check
+                                            aria-hidden="true"
+                                            className="size-3"
+                                            strokeWidth={2}
+                                          />
+                                          <span>Done</span>
+                                        </button>
                                       </div>
                                     </div>
                                   )}

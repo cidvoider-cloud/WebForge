@@ -22,9 +22,9 @@ import {
   supportsThinkingBudget,
   type ModelCatalogItem,
 } from "@/editor/lib/model-picker";
+import { useMotionProfile } from "@/editor/lib/motion-presets";
 import { cn } from "@/lib/utils";
 
-const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 const LIST_VIEWPORT_HEIGHT = 240;
 
 function ProviderLogoBadge({
@@ -173,6 +173,7 @@ function DetentEffortTrack({
     return Math.min(count - 1, Math.max(0, Math.floor(share * count)));
   };
 
+  const profile = useMotionProfile();
   const commitIdx = (idx: number) => {
     const opt = EFFORT_OPTIONS[idx];
     if (opt && opt.id !== normalized) {
@@ -250,12 +251,12 @@ function DetentEffortTrack({
       <div className="relative mt-1.5 h-4 overflow-hidden">
         <AnimatePresence initial={false} mode="popLayout">
           <motion.p
-            animate={{ opacity: 1 }}
+            animate={{ opacity: 1, y: 0 }}
             className="truncate text-[11px] text-zinc-500 dark:text-zinc-400"
-            exit={{ opacity: 0 }}
-            initial={{ opacity: 0 }}
+            exit={{ opacity: 0, y: profile.reduced ? 0 : -2 }}
+            initial={{ opacity: 0, y: profile.reduced ? 0 : 2 }}
             key={EFFORT_OPTIONS[activeIdx]?.id}
-            transition={{ duration: 0.14, ease: EASE_OUT }}
+            transition={profile.easeFast}
           >
             {EFFORT_OPTIONS[activeIdx]?.hint}
           </motion.p>
@@ -295,6 +296,7 @@ export function ModelPicker({
   onEnableSimulation,
   onManageProviders,
 }: ModelPickerProps) {
+  const profile = useMotionProfile();
   const [innerOpen, setInnerOpen] = useState(false);
   const open = openProp !== undefined ? openProp : innerOpen;
   const setOpen = (next: boolean) => {
@@ -583,8 +585,8 @@ export function ModelPicker({
           aria-haspopup="dialog"
           aria-label={ariaLabel || placeholder}
           className={cn(
-            "inline-flex h-9 w-full items-center justify-between gap-2 rounded-full bg-black/5 px-3 text-left text-xs text-zinc-800 outline-hidden transition-colors duration-150 hover:bg-black/10 focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10",
-            open && "bg-black/10 dark:bg-white/10"
+            "inline-flex h-9 w-full items-center justify-between gap-2 rounded-full bg-slate-100 px-3 text-left text-xs text-slate-900 ring-1 ring-slate-900/10 outline-hidden transition-colors duration-150 hover:bg-slate-200/80 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-100 dark:ring-0 dark:hover:bg-white/10 dark:focus-visible:ring-zinc-400/50",
+            open && "bg-slate-200/90 dark:bg-white/10"
           )}
           id={id}
           onClick={() => setOpen(!open)}
@@ -595,27 +597,27 @@ export function ModelPicker({
             <span
               className={cn(
                 "truncate font-medium",
-                !selectedModelId && "font-normal text-zinc-500 dark:text-zinc-400"
+                !selectedModelId && "font-normal text-slate-600 dark:text-zinc-400"
               )}
             >
               {displayName}
             </span>
             {selectedModel && (
-              <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">
+              <span className="shrink-0 text-[11px] text-slate-500 dark:text-zinc-500">
                 {selectedModel.providerName}
               </span>
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
             {selectedModel?.contextLength ? (
-              <span className="text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+              <span className="text-[11px] tabular-nums text-slate-500 dark:text-zinc-500">
                 {formatContextLength(selectedModel.contextLength)}
               </span>
             ) : null}
             <ChevronDown
               aria-hidden="true"
               className={cn(
-                "size-3.5 text-zinc-400 transition-transform duration-150",
+                "size-3.5 text-slate-500 transition-transform duration-150 dark:text-zinc-400",
                 open && "rotate-180"
               )}
               strokeWidth={2}
@@ -657,32 +659,32 @@ export function ModelPicker({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             aria-label={ariaLabel || "Select model"}
             className={cn(
-              "absolute z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-white p-2 shadow-[0_8px_24px_-8px_rgb(0_0_0/0.18)] ring-1 ring-black/10 dark:bg-zinc-900 dark:ring-white/10",
+              "z-50 rounded-2xl bg-white p-2 shadow-[0_16px_38px_-8px_rgb(15_23_42/0.20)] ring-1 ring-slate-900/12 dark:bg-zinc-900 dark:ring-white/10",
               mode === "composer"
-                ? "bottom-full left-0 mb-2 origin-bottom-left"
-                : "top-full right-0 mt-2 origin-top-right"
+                ? "fixed inset-x-3 bottom-[84px] origin-bottom sm:absolute sm:inset-x-auto sm:bottom-full sm:left-0 sm:mb-2 sm:w-80 sm:max-w-[calc(100vw-2rem)] sm:origin-bottom-left"
+                : "absolute top-full right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] origin-top-right"
             )}
             data-model-picker-panel="1"
             exit={{
               opacity: 0,
-              scale: 0.97,
-              y: mode === "composer" ? 4 : -4,
-              transition: { duration: 0.12, ease: EASE_OUT },
+              scale: profile.reduced ? 1 : 0.96,
+              y: profile.reduced ? 0 : mode === "composer" ? 5 : -5,
+              transition: profile.exitFast,
             }}
             id={panelId}
             initial={{
               opacity: 0,
-              scale: 0.97,
-              y: mode === "composer" ? 4 : -4,
+              scale: profile.reduced ? 1 : 0.95,
+              y: profile.reduced ? 0 : mode === "composer" ? 6 : -6,
             }}
             role="dialog"
-            transition={{ duration: 0.16, ease: EASE_OUT }}
+            transition={profile.springPopover}
           >
             {/* Search Input Bar */}
             <div className="relative flex items-center">
               <Search
                 aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 size-3.5 text-zinc-400 dark:text-zinc-500"
+                className="pointer-events-none absolute left-2.5 size-3.5 text-slate-500 dark:text-zinc-500"
                 strokeWidth={2}
               />
               <input
@@ -694,7 +696,7 @@ export function ModelPicker({
                 aria-autocomplete="list"
                 aria-controls={listboxId}
                 aria-label="Search models"
-                className="h-8 w-full rounded-full bg-black/5 pr-14 pl-8 text-xs text-zinc-900 placeholder:text-zinc-400 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                className="h-8 w-full rounded-full bg-slate-100/90 pr-14 pl-8 text-xs text-slate-900 ring-1 ring-slate-900/10 placeholder:text-slate-500 outline-hidden focus-visible:bg-white focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-100 dark:ring-0 dark:placeholder:text-zinc-500 dark:focus-visible:bg-white/5 dark:focus-visible:ring-zinc-400/50"
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
                 placeholder="Search models…"
@@ -1036,12 +1038,12 @@ export function ModelPicker({
                                   <motion.path
                                     animate={{ pathLength: 1 }}
                                     d="M3.5 8.5 6.5 11.5 12.5 4.5"
-                                    initial={{ pathLength: 0 }}
+                                    initial={profile.reduced ? false : { pathLength: 0 }}
                                     stroke="currentColor"
                                     strokeLinecap="round"
                                     strokeLinejoin="round"
                                     strokeWidth={1.75}
-                                    transition={{ duration: 0.22, ease: EASE_OUT }}
+                                    transition={profile.easeBase}
                                   />
                                 </svg>
                               )}

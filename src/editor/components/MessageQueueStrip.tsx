@@ -2,8 +2,7 @@ import { Check, GripVertical, Pencil, Play, X } from "lucide-react";
 import { AnimatePresence, motion, Reorder } from "motion/react";
 import { useState } from "react";
 import type { ComposerQueueItem } from "@/editor/lib/composer-state";
-
-const EASE_OUT = [0.23, 1, 0.32, 1] as const;
+import { useMotionProfile } from "@/editor/lib/motion-presets";
 
 export interface MessageQueueStripProps {
   items: ComposerQueueItem[];
@@ -22,6 +21,7 @@ export function MessageQueueStrip({
   onRemove,
   onClearAll,
 }: MessageQueueStripProps) {
+  const profile = useMotionProfile();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
@@ -39,12 +39,21 @@ export function MessageQueueStrip({
   return (
     <AnimatePresence initial={false}>
       <motion.div
-        animate={{ opacity: 1, y: 0 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
         aria-label="Queued follow-up messages"
         className="mb-2 overflow-hidden rounded-2xl bg-white ring-1 ring-black/10 dark:bg-zinc-900 dark:ring-white/10"
-        exit={{ opacity: 0, y: 4 }}
-        initial={{ opacity: 0, y: 4 }}
-        transition={{ duration: 0.16, ease: EASE_OUT }}
+        exit={{
+          opacity: 0,
+          y: profile.reduced ? 0 : 4,
+          scale: profile.reduced ? 1 : 0.98,
+          transition: profile.exitFast,
+        }}
+        initial={{
+          opacity: 0,
+          y: profile.reduced ? 0 : 6,
+          scale: profile.reduced ? 1 : 0.98,
+        }}
+        transition={profile.springPopover}
       >
         <div className="flex items-center justify-between px-3 py-1.5">
           <div className="flex items-center gap-1.5">

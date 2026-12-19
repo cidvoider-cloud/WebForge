@@ -540,6 +540,7 @@ export class ChatTurnStore {
       mode: normalizedMode,
       model: {
         id: String(model?.id || 'unconfigured'),
+        name: String(model?.name || ''),
         provider: String(model?.provider || ''),
         effort: model?.effort || 'auto',
       },
@@ -572,6 +573,7 @@ export class ChatTurnStore {
     if (model) {
       turn.model = {
         id: String(model.id || turn.model.id),
+        name: String(model.name || turn.model.name || ''),
         provider: String(model.provider ?? turn.model.provider),
         effort: model.effort || turn.model.effort || 'auto',
       };

@@ -657,7 +657,7 @@ export function renderAttachmentChips(imgArr = [], compArr = []) {
     .map(
       (comp) => `
       <div class="attachment-chip attachment-chip-ui" data-pattern="AI-12" data-att-kind="component" data-att-id="${escapeHtml(comp.id)}" title="${escapeHtml(comp.name)} · ${escapeHtml(comp.libraryName)}">
-        <span class="att-ui-dot" style="background:${escapeHtml(comp.librarySwatch || '#F59E0B')}" aria-hidden="true"></span>
+        <span class="att-ui-dot" style="background:${escapeHtml(comp.librarySwatch || '#1A3668')}" aria-hidden="true"></span>
         <span class="att-ui-copy">
           <strong class="att-ui-name truncate">${escapeHtml(comp.name)}</strong>
           <small class="att-ui-lib truncate">${escapeHtml(comp.libraryName)}</small>

@@ -1,10 +1,9 @@
 import { Check, ChevronDown } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useId, useRef, useState } from "react";
+import { useMotionProfile } from "@/editor/lib/motion-presets";
 import type { SelectOptionItem } from "@/editor/lib/shell-state";
 import { cn } from "@/lib/utils";
-
-const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 
 export interface LookSelectPopoverProps {
   id?: string;
@@ -29,6 +28,7 @@ export function LookSelectPopover({
   direction = "down",
   widthClass = "w-60",
 }: LookSelectPopoverProps) {
+  const profile = useMotionProfile();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -94,8 +94,8 @@ export function LookSelectPopover({
         aria-haspopup="listbox"
         aria-label={ariaLabel}
         className={cn(
-          "inline-flex h-7 items-center gap-1.5 rounded-full bg-black/5 px-2.5 text-xs text-zinc-700 outline-hidden transition-colors duration-150 hover:bg-black/10 focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/10",
-          open && "bg-black/10 text-zinc-900 dark:bg-white/10 dark:text-zinc-100"
+          "inline-flex h-7 items-center gap-1.5 rounded-full bg-slate-100 px-2.5 text-xs text-slate-800 ring-1 ring-slate-900/10 outline-hidden transition-colors duration-150 hover:bg-slate-200/80 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-200 dark:ring-0 dark:hover:bg-white/10 dark:focus-visible:ring-zinc-400/50",
+          open && "bg-slate-200/90 text-slate-950 dark:bg-white/10 dark:text-zinc-100"
         )}
         id={id}
         onClick={() => setOpen((v) => !v)}
@@ -103,7 +103,7 @@ export function LookSelectPopover({
         type="button"
       >
         {prefixLabel && (
-          <span className="text-zinc-400 dark:text-zinc-500">{prefixLabel}</span>
+          <span className="text-slate-500 dark:text-zinc-500">{prefixLabel}</span>
         )}
         <span className="max-w-[180px] truncate font-medium">
           {active?.label || "Select"}
@@ -111,7 +111,7 @@ export function LookSelectPopover({
         <ChevronDown
           aria-hidden="true"
           className={cn(
-            "size-3.5 shrink-0 text-zinc-400 transition-transform duration-150",
+            "size-3.5 shrink-0 text-slate-500 transition-transform duration-150 dark:text-zinc-400",
             open && "rotate-180"
           )}
           strokeWidth={2}
@@ -123,18 +123,23 @@ export function LookSelectPopover({
           <motion.div
             animate={{ opacity: 1, scale: 1, y: 0 }}
             className={cn(
-              "absolute z-50 rounded-2xl bg-white p-1.5 shadow-[0_8px_24px_-8px_rgb(0_0_0/0.18)] ring-1 ring-black/10 dark:bg-zinc-900 dark:ring-white/10",
+              "absolute z-50 rounded-2xl bg-white p-1.5 shadow-[0_16px_38px_-8px_rgb(15_23_42/0.20)] ring-1 ring-slate-900/12 dark:bg-zinc-900 dark:ring-white/10",
               widthClass,
               align === "right" ? "right-0" : "left-0",
               direction === "up"
                 ? "bottom-full mb-1.5 origin-bottom"
                 : "top-full mt-1.5 origin-top"
             )}
-            exit={{ opacity: 0, scale: 0.97, y: direction === "up" ? 4 : -4 }}
+            exit={{
+              opacity: 0,
+              scale: 0.96,
+              y: direction === "up" ? 4 : -4,
+              transition: profile.exitFast,
+            }}
             id={listId}
-            initial={{ opacity: 0, scale: 0.97, y: direction === "up" ? 4 : -4 }}
+            initial={{ opacity: 0, scale: 0.96, y: direction === "up" ? 5 : -5 }}
             role="listbox"
-            transition={{ duration: 0.16, ease: EASE_OUT }}
+            transition={profile.springPopover}
           >
             <div className="max-h-60 overflow-y-auto">
               {options.map((opt) => {
@@ -159,11 +164,18 @@ export function LookSelectPopover({
                   >
                     <span className="truncate">{opt.label}</span>
                     {selected && (
-                      <Check
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-zinc-900 dark:text-zinc-100"
-                        strokeWidth={2}
-                      />
+                      <motion.span
+                        animate={{ scale: 1, opacity: 1 }}
+                        className="inline-flex shrink-0"
+                        initial={profile.reduced ? false : { scale: 0.5, opacity: 0 }}
+                        transition={profile.springSnappy}
+                      >
+                        <Check
+                          aria-hidden="true"
+                          className="size-3.5 text-zinc-900 dark:text-zinc-100"
+                          strokeWidth={2}
+                        />
+                      </motion.span>
                     )}
                   </button>
                 );

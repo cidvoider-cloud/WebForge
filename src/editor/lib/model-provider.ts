@@ -59,6 +59,9 @@ export interface ProviderConfigItem {
   apiKeyUrl: string;
   docsUrl: string;
   logoCode: string;
+  logoUrl?: string;
+  logoDarkUrl?: string;
+  logoPadded?: boolean;
   hint: string;
   endpointPresets: ProviderEndpointPreset[];
   lastCheck: ProviderCheckResult | null;

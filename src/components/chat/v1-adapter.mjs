@@ -95,6 +95,7 @@ export class V1StreamEventAdapter {
     const state = {
       startedAt: Number(startedAt) || Date.now(),
       thinkingStartedAt: null,
+      thinkingEndedAt: null,
       emittedPaths: new Set(),
       stepStartedAt: new Map(),
       samples: [], // Array<{ ts, tokens }>
@@ -192,6 +193,10 @@ export class V1StreamEventAdapter {
       if (!tracker.thinkingStartedAt) tracker.thinkingStartedAt = now;
       this.store.reasoningStore.set(rawRef, combinedReasoning);
       const isActivelyThinking = split.isThinking || !split.content.trim();
+      if (!isActivelyThinking && !tracker.thinkingEndedAt) {
+        tracker.thinkingEndedAt = now;
+      }
+      const effectiveEnd = isActivelyThinking ? now : (tracker.thinkingEndedAt || now);
       this.store.upsertEvent(turnId, {
         id: `thinking-a${attempt?.index || 1}`,
         type: CHAT_EVENT_TYPES.THINKING,
@@ -199,7 +204,7 @@ export class V1StreamEventAdapter {
         summary: this.store.reasoningStore.summarize(combinedReasoning),
         charCount: combinedReasoning.length,
         estTokens: Math.ceil(combinedReasoning.length / 3.8),
-        durationMs: Math.max(0, now - tracker.thinkingStartedAt),
+        durationMs: Math.max(0, effectiveEnd - tracker.thinkingStartedAt),
         active: isActivelyThinking,
         rawRef,
       });
@@ -298,6 +303,21 @@ export class V1StreamEventAdapter {
   }
 
   recordToolCall(turnId, { id = '', name = 'Tool', summary = '', status = 'running', durationMs = 0, ts = Date.now() } = {}) {
+    const tracker = this._turnState.get(turnId);
+    if (tracker?.thinkingStartedAt && !tracker.thinkingEndedAt) {
+      tracker.thinkingEndedAt = ts;
+      const turn = this.store.getTurn(turnId);
+      const attempt = turn ? this.store.getLatestAttempt(turn) : null;
+      const thinkingEvt = attempt?.events?.find((e) => e.type === CHAT_EVENT_TYPES.THINKING);
+      if (thinkingEvt) {
+        this.store.upsertEvent(turnId, {
+          ...thinkingEvt,
+          durationMs: Math.max(0, tracker.thinkingEndedAt - tracker.thinkingStartedAt),
+          active: false,
+          ts,
+        });
+      }
+    }
     return this.store.upsertEvent(turnId, {
       id: id || nextEventId('tool'),
       type: CHAT_EVENT_TYPES.TOOL_CALL,
@@ -394,6 +414,20 @@ export class V1StreamEventAdapter {
   ) {
     const tracker = this._turnState.get(turnId);
     if (tracker) {
+      if (tracker.thinkingStartedAt && !tracker.thinkingEndedAt) {
+        tracker.thinkingEndedAt = now;
+        const turn = this.store.getTurn(turnId);
+        const attempt = turn ? this.store.getLatestAttempt(turn) : null;
+        const thinkingEvt = attempt?.events?.find((e) => e.type === CHAT_EVENT_TYPES.THINKING);
+        if (thinkingEvt && thinkingEvt.active) {
+          this.store.upsertEvent(turnId, {
+            ...thinkingEvt,
+            durationMs: Math.max(0, tracker.thinkingEndedAt - tracker.thinkingStartedAt),
+            active: false,
+            ts: now,
+          });
+        }
+      }
       for (const p of tracker.emittedPaths) {
         const key = `step-write-${p}`;
         const started = tracker.stepStartedAt?.get(key);

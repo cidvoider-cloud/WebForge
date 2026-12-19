@@ -11,8 +11,11 @@ import { DEMO_KINETIX_SAAS } from './demo-saas.mjs';
 import { DEMO_MAISON_VERA } from './demo-luxury.mjs';
 import { DEMO_VALKYR_CAR } from './demo-car.mjs';
 import { DEMO_SOLA_CERAMIC } from './demo-ceramic.mjs';
+import { DEMO_KURO_ROASTERS } from './demo-kuro-roasters.mjs';
+import { DEMO_PULSEGRID_CLOUD } from './demo-pulsegrid-cloud.mjs';
+import { DEMO_KINETIX_CLOUD_MIX } from './demo-kinetix-cloud-mix.mjs';
 
-export const DEMO_SEED_VERSION = 'flagship-v2.2';
+export const DEMO_SEED_VERSION = 'flagship-v2.5';
 
 export const LEGACY_DEMO_IDS = [
   'demo-petal-pop',
@@ -21,6 +24,9 @@ export const LEGACY_DEMO_IDS = [
 ];
 
 export const DEMO_PROJECTS = [
+  DEMO_KINETIX_CLOUD_MIX,
+  DEMO_KURO_ROASTERS,
+  DEMO_PULSEGRID_CLOUD,
   DEMO_KINETIX_SAAS,
   DEMO_MAISON_VERA,
   DEMO_VALKYR_CAR,
@@ -69,28 +75,34 @@ export function seedDemoProjects() {
   }
 
   const now = Date.now();
+  const newlyAdded = [];
   DEMO_PROJECTS.forEach((demo, i) => {
     const idx = list.findIndex((p) => p.id === demo.id);
+    const vfsKeys = Object.keys(demo.vfs || {});
+    const defaultPins = ['src/App.jsx', 'src/data.js', 'src/components/ui.jsx'].filter((p) => vfsKeys.includes(p)).slice(0, 2);
     const meta = {
       id: demo.id,
       name: demo.name,
-      createdAt: now - (DEMO_PROJECTS.length - i) * 60000,
-      updatedAt: now - (DEMO_PROJECTS.length - i) * 60000,
+      createdAt: now - i * 60000,
+      updatedAt: now - i * 60000,
       demo: true,
       icon: demo.icon,
       accent: demo.accent,
       tagline: demo.tagline,
-      pinnedFiles: ['src/App.jsx', 'src/data.js'],
+      pinnedFiles: defaultPins.length ? defaultPins : ['src/App.jsx'],
       customInstructions: '',
     };
     if (idx === -1) {
-      list.push(meta);
+      newlyAdded.push(meta);
     } else {
       list[idx] = { ...list[idx], ...meta };
     }
     safeStorageSet('wf_vfs_' + demo.id, JSON.stringify(demo.vfs), demo.id);
   });
 
-  safeStorageSet(STORAGE_KEYS.PROJECTS, JSON.stringify(list));
+  // Place newly added showcase projects at the top so they are immediately visible in Projects
+  const finalList = [...newlyAdded, ...list];
+
+  safeStorageSet(STORAGE_KEYS.PROJECTS, JSON.stringify(finalList));
   safeStorageSet(STORAGE_KEYS.DEMOS_SEEDED, DEMO_SEED_VERSION);
 }

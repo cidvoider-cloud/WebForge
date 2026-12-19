@@ -137,13 +137,14 @@ export const AI_FREEDOM_LEVELS = Object.freeze([
     label: 'Guided Presets',
     shortLabel: 'Guided',
     badge: 'Default',
-    summary: 'Use chosen UI presets and slot elements as anchors with tasteful adaptation for palette, copy, and responsiveness.',
+    summary: 'Fuse your chosen UI components into one cohesive, product-ready app — harmonizing palette, corners, typography, navigation, and real domain workflows.',
     usesTemplates: true,
     directive: [
-      'AI FREEDOM LEVEL 2 — GUIDED PRESETS (BALANCED DEFAULT):',
-      '- Use the selected UI presets and slot components as your primary structural anchors.',
-      '- Keep their core layout rhythm and interaction mechanics intact while adapting colors, typography, spacing, and copy to unify the brand.',
-      '- You may add clean responsive refinements and subtle supporting sections so the page feels cohesive.',
+      'AI FREEDOM LEVEL 2 — GUIDED PRESETS (COHESIVE PRODUCT SYNTHESIS · DEFAULT):',
+      '- Use EVERY selected UI component as a recognizable structural & aesthetic anchor for its slot, NOT as disconnected pasted templates.',
+      '- Harmonize all picked components into ONE unified design system (shared palette, light/dark polarity, typography, border radius, button contrast, and spacing rhythm).',
+      '- Eliminate pasted-component seams: remove duplicate internal navbars inside Hero blocks when a Navbar is present, replace 100% of off-domain template copy/logos with authentic domain copy & photography, and wire shared interactive app state across slots.',
+      '- Add the real domain workflows this product needs (e.g. browsable catalog/menu, filters, cart/booking drawer, checkout) and call `ask_user` with recommended choices + custom option if critical product flows are unspecified.',
     ].join('\n'),
   },
   {
@@ -392,7 +393,7 @@ export function trimComponentSnippet(code = '', maxChars = 1800) {
 /**
  * Formats assigned Mix & Match slot selections into a clean, high-signal prompt section.
  */
-export function formatSlotSelectionsForPrompt(slotSelections = {}, freedomLevel = DEFAULT_AI_FREEDOM_LEVEL) {
+export function formatSlotSelectionsForPrompt(slotSelections = {}, freedomLevel = DEFAULT_AI_FREEDOM_LEVEL, options = {}) {
   const meta = getFreedomLevelMeta(freedomLevel);
   if (!meta.usesTemplates) return '';
   const entries = MIX_MATCH_SECTION_SLOTS
@@ -401,11 +402,19 @@ export function formatSlotSelectionsForPrompt(slotSelections = {}, freedomLevel 
 
   if (!entries.length) return '';
 
-  const includeCode = meta.level <= 2;
+  const omitCode = Boolean(options?.omitCode);
+  const includeCode = !omitCode && meta.level <= 2;
   const maxPerSlot = meta.level === 1 ? 1900 : 1200;
 
-  const blocks = entries.map(({ slot, pick }) => {
-    const header = `### ${slot.label.toUpperCase()} SLOT — "${pick.name}" (from ${pick.libraryName || pick.libraryId})`;
+  const blocks = entries.map(({ slot, pick }, idx) => {
+    const header = `### ${idx + 1}. ${slot.label.toUpperCase()} SLOT — "${pick.name}" (from ${pick.libraryName || pick.libraryId})`;
+    if (omitCode) {
+      const slotGuidance =
+        meta.level <= 1
+          ? `Installed into \`src/components/library/\` — import and render this component verbatim in the ${slot.label} slot (fix any duplicate navbars, contrast traps, or off-domain copy via targeted patches).`
+          : `Installed into \`src/components/library/\` as a Guided anchor — keep its recognizable silhouette while harmonizing palette, corners, typography, domain copy, imagery, and interactive props so it blends seamlessly into one product.`;
+      return `${header}\n- ${slotGuidance}`;
+    }
     const snippet = includeCode ? trimComponentSnippet(pick.code || pick.renderedHtml || pick.previewHtml, maxPerSlot) : '';
     if (!snippet) {
       return `${header}\n- Reference style: ${pick.description || pick.category || slot.shortDesc}`;

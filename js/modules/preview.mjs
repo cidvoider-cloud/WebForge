@@ -8,6 +8,7 @@ import { isHtmlVfs } from './context-budget.mjs';
 import { SHADCN_TAILWIND_CONFIG_SCRIPT, SHADCN_THEME_VARS_CSS } from './ui-preview-builder.mjs';
 import { PREVIEW_KIT_MANIFEST } from './ui-library-schema.mjs';
 import { buildSharedPreviewShimCode } from './ui-tsx-sandbox.mjs';
+import { buildPreviewNavGuardScript } from './preview-nav-guard.mjs';
 
 export class PreviewManager {
   constructor(callbacks = {}) {
@@ -167,6 +168,12 @@ export class PreviewManager {
         this.hideLoader();
         this.clearErrors();
         this.callbacks.onSuccess?.();
+      } else if (data.type === 'preview-build-missing-route') {
+        this.callbacks.onBuildMissingRoute?.({
+          path: String(data.path || ''),
+          label: String(data.label || ''),
+          kind: String(data.kind || 'route'),
+        });
       }
     });
 
@@ -248,6 +255,296 @@ export class PreviewManager {
     this.activeErrors = [];
     this.renderErrorIndicator();
     this.callbacks.onError?.(this.activeErrors);
+  }
+
+  /**
+   * Compiles optional `files` in the live preview iframe, waits for mount, inspects
+   * DOM health (errors, images, broken images, horizontal overflow, interactive controls),
+   * and optionally captures a PNG data-URL screenshot for Vision self-verification.
+   */
+  async capturePreviewAudit({
+    files = null,
+    checkInteractions = true,
+    includeScreenshot = false,
+    timeoutMs = 4000,
+  } = {}) {
+    if (!this.iframe) {
+      return {
+        ok: false,
+        errors: ['Preview iframe is not mounted.'],
+        consoleErrors: [],
+        textLength: 0,
+        headings: [],
+        imgCount: 0,
+        brokenImgs: 0,
+        richSvgCount: 0,
+        canvasCount: 0,
+        horizontalOverflow: false,
+        interactionChecks: [],
+        screenshotDataUrl: null,
+      };
+    }
+
+    const waitRender = () =>
+      new Promise((resolve) => {
+        let settled = false;
+        const finish = (outcome) => {
+          if (settled) return;
+          settled = true;
+          window.removeEventListener('message', onMsg);
+          clearTimeout(timer);
+          resolve(outcome);
+        };
+        const onMsg = (e) => {
+          const t = e?.data?.type;
+          if (t === 'preview-success' || t === 'preview-error') {
+            finish(t);
+          }
+        };
+        window.addEventListener('message', onMsg);
+        const timer = setTimeout(() => finish('timeout'), Math.max(800, Number(timeoutMs) || 4000));
+        if (files) {
+          this.update(files);
+        }
+      });
+
+    if (files) {
+      await waitRender();
+      await new Promise((r) => setTimeout(r, 320));
+    } else {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    const errors = (this.activeErrors || []).map((e) =>
+      `${e.title || 'Error'}: ${String(e.message || '').slice(0, 240)}`
+    );
+    const consoleErrors = (this.consoleMessages || [])
+      .filter((m) => m.level === 'error')
+      .slice(-8)
+      .map((m) => String(m.message || '').slice(0, 220));
+
+    let textLength = 0;
+    let headings = [];
+    let imgCount = 0;
+    let brokenImgs = 0;
+    let richSvgCount = 0;
+    let canvasCount = 0;
+    let imageSrcs = [];
+    let horizontalOverflow = false;
+    let backgroundColor = '';
+    let viewportWidth = 0;
+    let scrollWidth = 0;
+    const interactionChecks = [];
+    let screenshotDataUrl = null;
+
+    try {
+      const doc = this.iframe.contentDocument;
+      const win = this.iframe.contentWindow;
+      if (doc && win) {
+        const root = doc.getElementById('root') || doc.body;
+        const bodyText = String(root?.innerText || doc.body?.innerText || '').trim();
+        textLength = bodyText.length;
+
+        headings = Array.from(doc.querySelectorAll('h1, h2, h3'))
+          .map((el) => String(el.textContent || '').trim().replace(/\s+/g, ' '))
+          .filter(Boolean)
+          .slice(0, 8);
+
+        const imgs = Array.from(doc.querySelectorAll('img'));
+        imgCount = imgs.length;
+        imageSrcs = imgs.slice(0, 8).map((img) => String(img.getAttribute('src') || '').slice(0, 140));
+        for (const img of imgs) {
+          const isFallback = img.dataset?.wfImgFallback === '1';
+          const isEmpty = !img.getAttribute('src');
+          const failed = img.complete && img.naturalWidth === 0;
+          if (isFallback || isEmpty || failed) brokenImgs += 1;
+        }
+
+        const svgs = Array.from(doc.querySelectorAll('svg'));
+        for (const svg of svgs) {
+          const r = svg.getBoundingClientRect();
+          if (r.width >= 80 && r.height >= 48) richSvgCount += 1;
+        }
+        canvasCount = Array.from(doc.querySelectorAll('canvas')).filter((c) => {
+          const r = c.getBoundingClientRect();
+          return r.width >= 60 && r.height >= 40;
+        }).length;
+
+        viewportWidth = win.innerWidth || doc.documentElement?.clientWidth || 0;
+        scrollWidth = doc.documentElement?.scrollWidth || doc.body?.scrollWidth || 0;
+        horizontalOverflow = viewportWidth > 0 && scrollWidth > viewportWidth + 6;
+
+        const targetBgEl = doc.querySelector('#root > *') || doc.body;
+        if (targetBgEl && win.getComputedStyle) {
+          backgroundColor = win.getComputedStyle(targetBgEl).backgroundColor || '';
+        }
+
+        if (checkInteractions) {
+          const buttons = Array.from(doc.querySelectorAll('button, [role="button"]')).filter((btn) => {
+            const rect = btn.getBoundingClientRect();
+            const label = String(btn.innerText || btn.getAttribute('aria-label') || '').trim();
+            return rect.width > 0 && rect.height > 0 && !btn.disabled && label.length > 0 && label.length < 48;
+          });
+
+          // Prioritize high-signal interactive triggers (cart, bag, drawer, filter, tab, menu, modal)
+          const priorityRe = /\b(cart|bag|basket|menu|filter|tab|reserve|book|checkout|order|add to|roast|all|light|medium|dark)\b/i;
+          const ordered = [
+            ...buttons.filter((b) => priorityRe.test(String(b.innerText || b.getAttribute('aria-label') || ''))),
+            ...buttons.filter((b) => !priorityRe.test(String(b.innerText || b.getAttribute('aria-label') || ''))),
+          ];
+
+          const testedLabels = new Set();
+          for (const btn of ordered) {
+            if (interactionChecks.length >= 3) break;
+            const label = String(btn.innerText || btn.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ');
+            if (!label || testedLabels.has(label.toLowerCase())) continue;
+            testedLabels.add(label.toLowerCase());
+
+            const errCountBefore = this.activeErrors.length;
+            const domCountBefore = doc.querySelectorAll('*').length;
+            const textBefore = String(doc.body?.innerText || '');
+            const dialogsBefore = doc.querySelectorAll('[role="dialog"], aside, [data-drawer], [aria-modal="true"]').length;
+            const ariaExpandedBefore = btn.getAttribute('aria-expanded');
+            const ariaPressedBefore = btn.getAttribute('aria-pressed');
+            const classBefore = btn.className;
+
+            try {
+              btn.click();
+            } catch {
+              // ignore synthetic click exceptions
+            }
+            await new Promise((r) => setTimeout(r, 110));
+
+            const domCountAfter = doc.querySelectorAll('*').length;
+            const textAfter = String(doc.body?.innerText || '');
+            const dialogsAfter = doc.querySelectorAll('[role="dialog"], aside, [data-drawer], [aria-modal="true"]').length;
+            const ariaExpandedAfter = btn.getAttribute('aria-expanded');
+            const ariaPressedAfter = btn.getAttribute('aria-pressed');
+            const classAfter = btn.className;
+            const newErrors = this.activeErrors.length - errCountBefore;
+
+            const domChanged =
+              domCountAfter !== domCountBefore ||
+              textAfter !== textBefore ||
+              dialogsAfter !== dialogsBefore ||
+              ariaExpandedAfter !== ariaExpandedBefore ||
+              ariaPressedAfter !== ariaPressedBefore ||
+              classAfter !== classBefore;
+
+            interactionChecks.push({
+              label,
+              domChanged,
+              newErrors,
+            });
+
+            // Close opened drawer/modal cleanly if a close button appeared
+            if (dialogsAfter > dialogsBefore || /\b(cart|bag|basket|menu)\b/i.test(label)) {
+              const closeBtn = Array.from(doc.querySelectorAll('button, [aria-label]')).find((el) =>
+                /^(close|×|x)$/i.test(String(el.innerText || el.getAttribute('aria-label') || '').trim())
+              );
+              if (closeBtn && closeBtn !== btn) {
+                try { closeBtn.click(); } catch {}
+                await new Promise((r) => setTimeout(r, 60));
+              }
+            }
+          }
+        }
+
+        if (includeScreenshot) {
+          screenshotDataUrl = await this._captureFrameScreenshotDataUrl(doc, win);
+        }
+      }
+    } catch (err) {
+      errors.push(`DOM audit warning: ${err?.message || String(err)}`);
+    }
+
+    return {
+      ok: errors.length === 0 && textLength > 0,
+      errors,
+      consoleErrors,
+      textLength,
+      headings,
+      imgCount,
+      brokenImgs,
+      richSvgCount,
+      canvasCount,
+      imageSrcs,
+      horizontalOverflow,
+      viewportWidth,
+      scrollWidth,
+      backgroundColor,
+      interactionChecks,
+      screenshotDataUrl,
+    };
+  }
+
+  async _captureFrameScreenshotDataUrl(doc, win) {
+    try {
+      const width = Math.min(1200, Math.max(640, win.innerWidth || 960));
+      const height = Math.min(800, Math.max(480, win.innerHeight || 640));
+
+      // Clone document DOM and inline styles for clean SVG foreignObject rasterization
+      const clone = doc.documentElement.cloneNode(true);
+      clone.querySelectorAll('script').forEach((s) => s.remove());
+
+      // Collect computed/inline style rules from active stylesheets
+      let cssText = '';
+      for (const sheet of Array.from(doc.styleSheets || [])) {
+        try {
+          for (const rule of Array.from(sheet.cssRules || [])) {
+            cssText += rule.cssText + '\n';
+          }
+        } catch {
+          // Skip cross-origin sheets cleanly
+        }
+      }
+      if (cssText) {
+        const styleEl = doc.createElement('style');
+        styleEl.textContent = cssText;
+        const head = clone.querySelector('head');
+        if (head) head.appendChild(styleEl);
+      }
+
+      // Replace external <img> srcs with neutral tinted SVG placeholders ONLY inside the SVG clone
+      // so the canvas isn't tainted by CORS-restricted image hosts, while keeping aspect & alt visible!
+      clone.querySelectorAll('img').forEach((img) => {
+        const src = String(img.getAttribute('src') || '');
+        if (src && !src.startsWith('data:')) {
+          const alt = String(img.getAttribute('alt') || 'Photo').slice(0, 28).replace(/[<>&"']/g, '');
+          img.setAttribute(
+            'src',
+            `data:image/svg+xml,${encodeURIComponent(
+              `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 260"><rect width="400" height="260" fill="#d6d3d1"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#44403c">${alt || 'Image'}</text></svg>`
+            )}`
+          );
+        }
+      });
+
+      const serializer = new XMLSerializer();
+      const xhtml = serializer.serializeToString(clone);
+      const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${xhtml}</foreignObject></svg>`;
+      const svgDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgMarkup);
+
+      const img = new Image();
+      const loaded = await new Promise((resolve) => {
+        img.onload = () => resolve(true);
+        img.onerror = () => resolve(false);
+        img.src = svgDataUrl;
+      });
+      if (!loaded) return null;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      return canvas.toDataURL('image/png');
+    } catch {
+      return null;
+    }
   }
 
   renderErrorIndicator(opts = {}) {
@@ -352,9 +649,21 @@ export class PreviewManager {
       : this._getRunnerTemplate(files, { inspector: false, standalone: true });
   }
 
-  _buildSharedRuntimeBridge(inspectorEnabled, initialInspect) {
+  _buildSharedRuntimeBridge(inspectorEnabled, initialInspect, opts = {}) {
+    const isStandalone = Boolean(opts.standalone);
+    const appOrigin =
+      typeof opts.appOrigin === 'string'
+        ? opts.appOrigin
+        : typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+          ? window.location.origin
+          : '';
+    const navGuardScript = buildPreviewNavGuardScript({
+      allowAskAi: !isStandalone,
+      appOrigin,
+    });
     return `
       window.__wfInspectMode = ${initialInspect ? 'true' : 'false'};
+      ${navGuardScript}
       const originalConsole = { log: console.log, warn: console.warn, error: console.error };
       ['log', 'warn', 'error'].forEach(function(level) {
         console[level] = function() {
@@ -446,11 +755,14 @@ export class PreviewManager {
     const isStandalone = Boolean(opts.standalone);
     const jsonString = JSON.stringify(files);
     const base64Files = btoa(unescape(encodeURIComponent(jsonString)));
-    const bridge = this._buildSharedRuntimeBridge(inspectorEnabled, this.inspectMode);
     const appOrigin =
       typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
         ? window.location.origin
         : '';
+    const bridge = this._buildSharedRuntimeBridge(inspectorEnabled, this.inspectMode, {
+      standalone: isStandalone,
+      appOrigin,
+    });
 
     const reactScript = !isStandalone && appOrigin
       ? `${appOrigin}${PREVIEW_KIT_MANIFEST.runtimeAssets.react}`
@@ -868,7 +1180,15 @@ export class PreviewManager {
   _getHtmlWebsiteTemplate(files, opts = {}) {
     let html = files['index.html'] || '';
     const inspectorEnabled = opts.inspector !== false;
-    const bridge = this._buildSharedRuntimeBridge(inspectorEnabled, this.inspectMode);
+    const isStandalone = Boolean(opts.standalone);
+    const appOrigin =
+      typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : '';
+    const bridge = this._buildSharedRuntimeBridge(inspectorEnabled, this.inspectMode, {
+      standalone: isStandalone,
+      appOrigin,
+    });
 
     const inspectorScript = `
 <script>

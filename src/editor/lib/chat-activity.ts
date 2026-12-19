@@ -339,6 +339,24 @@ function normalizeToolCallState(
 function humanizeToolVerbs(toolName: string): { running: string; done: string } {
   const clean = String(toolName || "tool").trim();
   const lower = clean.toLowerCase();
+  if (/search_?images?/.test(lower)) {
+    return { running: "Searching images", done: "Searched images" };
+  }
+  if (/search_?ui_?library/.test(lower)) {
+    return { running: "Searching UI library", done: "Searched UI library" };
+  }
+  if (/install_?ui_?component/.test(lower)) {
+    return { running: "Installing UI component", done: "Installed UI component" };
+  }
+  if (/inspect_?preview/.test(lower)) {
+    return { running: "Inspecting preview", done: "Inspected preview" };
+  }
+  if (/ask_?user|clarif/.test(lower)) {
+    return { running: "Asking for your input", done: "Confirmed preferences" };
+  }
+  if (/delegate_?task/.test(lower)) {
+    return { running: "Running sub-agent", done: "Completed sub-agent" };
+  }
   if (/web_?search|search/.test(lower)) {
     return { running: "Searching the web", done: "Searched the web" };
   }
@@ -480,7 +498,7 @@ export function mapConnectErrorToKokonut(
     reason: `with an API key to generate and edit workspace code`,
     running: "Preparing model request",
     done: "Model request ready",
-    target: turn?.model?.id && turn.model.id !== "unconfigured" ? turn.model.id : app,
+    target: (turn?.model?.name || (turn?.model?.id && turn.model.id !== "unconfigured" ? turn.model.id : "")) || app,
     scopes: [
       { label: `Store your ${app} API key locally in this browser` },
       { label: "Stream chat and code edits directly to your workspace" },

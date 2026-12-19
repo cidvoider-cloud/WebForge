@@ -65,13 +65,36 @@ export function isStarterBoilerplateVfs(vfs = {}) {
 const BUILD_ACTION_RE = /\b(build|rebuild|create|recreate|make|remake|generate|design|redesign|implement|code|write|rewrite|add|change|update|modify|adjust|tweak|improve|enhance|polish|style|convert|move|align|hide|show|remove|delete|replace|edit|restyle|swap|refactor|landing\s+page|website|homepage|hero|section|component|navbar|footer|testimonial|dashboard|app)\b/i;
 const GREETING_OR_CHECK_RE = /^(?:hi|hello|hey|yo|sup|hola|good\s+(?:morning|afternoon|evening)|ping|test(?:ing)?)(?:[\s,!?.:-]+(?:hi|hello|hey|there|world|strata|model|ai|bot|assistant|are\s+you\s+(?:there|working|connected|ready|online)|check(?:ing)?\s+(?:if\s+)?(?:everything|it|connection)\s+works?|can\s+you\s+hear\s+me|test(?:ing)?))*\s*[!?.]*$/i;
 
+const DEBUG_KEYWORD_RE = /\b(error|bug|broken|fix|not working|crash|compile|babel|runtime)\b/i;
+const STRUCTURED_BLUEPRINT_RE = /(?:^|\n)ROLE\s*\n[\s\S]*?\b(?:build|create|design)\b/i;
+
 export function classifyRequestMode(message, hasUserAskedBefore, activeErrors = [], options = {}) {
+  const forced = String(options?.forceMode || '').toUpperCase();
+  if (forced === 'BUILD' || forced === 'EDIT' || forced === 'DEBUG' || forced === 'DISCUSS') {
+    return forced;
+  }
   const clean = String(message || '').trim();
   const isStarterVfs = Boolean(options?.isStarterVfs);
-  if (activeErrors.length || /\b(error|bug|broken|fix|not working|crash|compile|babel|runtime)\b/i.test(clean)) {
+  const hasBuildVerb = BUILD_ACTION_RE.test(clean);
+  const isStructuredBlueprint = STRUCTURED_BLUEPRINT_RE.test(clean);
+
+  if (activeErrors.length > 0) {
     return 'DEBUG';
   }
-  const hasBuildVerb = BUILD_ACTION_RE.test(clean);
+  // Never misclassify a structured Prompt Studio build specification or first-turn fresh build as DEBUG
+  // just because the spec mentions form error states or "fix broken imports".
+  if (isStructuredBlueprint) {
+    return (!hasUserAskedBefore || isStarterVfs) ? 'BUILD' : 'EDIT';
+  }
+  if (DEBUG_KEYWORD_RE.test(clean)) {
+    const isFreshBuildWithIncidentalMention =
+      (!hasUserAskedBefore || isStarterVfs) &&
+      hasBuildVerb &&
+      !/^\s*(?:fix|debug|solve|why\s+is|getting\s+an?\s+error|there(?:'s|\s+is)\s+an?\s+error)/i.test(clean);
+    if (!isFreshBuildWithIncidentalMention) {
+      return 'DEBUG';
+    }
+  }
   if (
     !hasBuildVerb &&
     (GREETING_OR_CHECK_RE.test(clean) ||
@@ -112,13 +135,18 @@ export function buildFileContext({
   activeFilePath = '',
   pinnedFiles = [],
   errorContext = '',
+  omitPaths = [],
 } = {}) {
+  const omitSet = new Set((omitPaths || []).filter(Boolean));
   const entries = Object.entries(vfs);
-  const pinnedSet = new Set((pinnedFiles || []).filter((p) => vfs[p] !== undefined));
+  const pinnedSet = new Set((pinnedFiles || []).filter((p) => vfs[p] !== undefined && !omitSet.has(p)));
 
   if (mode === 'BUILD' || entries.length <= 5) {
-    // Keep pinned files first so local models see them near the top of context
-    const sorted = [...entries].sort(([a], [b]) => {
+    // Keep pinned files first so local models see them near the top of context,
+    // while omitting bulky pre-injected library files already summarized with exact imports.
+    const included = entries.filter(([p]) => !omitSet.has(p));
+    const omitted = entries.map(([p]) => p).filter((p) => omitSet.has(p));
+    const sorted = [...included].sort(([a], [b]) => {
       const pa = pinnedSet.has(a) ? 0 : 1;
       const pb = pinnedSet.has(b) ? 0 : 1;
       return pa - pb;
@@ -126,18 +154,18 @@ export function buildFileContext({
     return {
       contextText: formatFileContext(sorted),
       includedPaths: sorted.map(([p]) => p),
-      omittedPaths: [],
+      omittedPaths: omitted,
     };
   }
 
   const important = new Set([...pinnedSet]);
   [activeFilePath, 'src/App.jsx', 'src/App.tsx', 'src/main.jsx', 'src/main.tsx', 'src/index.css', 'index.html'].forEach((p) => {
-    if (p && vfs[p] !== undefined) important.add(p);
+    if (p && vfs[p] !== undefined && !omitSet.has(p)) important.add(p);
   });
 
-  // Always keep verbatim-injected UI Library component files visible during EDIT & DEBUG turns
+  // Keep verbatim-injected UI Library component files visible during EDIT & DEBUG turns unless explicitly omitted
   for (const path of Object.keys(vfs)) {
-    if (path.startsWith('src/components/library/')) {
+    if (path.startsWith('src/components/library/') && !omitSet.has(path)) {
       important.add(path);
     }
   }

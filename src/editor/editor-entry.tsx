@@ -1,7 +1,12 @@
-import { MotionConfig } from "motion/react";
 import { useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { StudioMotionConfig } from "@/editor/components/StudioMotionConfig";
+import { IslandErrorBoundary } from "@/editor/components/IslandErrorBoundary";
 import { ChatEmptyState } from "@/editor/components/ChatEmptyState";
+import {
+  ChatAskUserModal,
+  type ChatAskUserModalProps,
+} from "@/editor/components/ChatAskUserModal";
 import {
   ChatToolApprovalModal,
   type ChatToolApprovalModalProps,
@@ -121,6 +126,7 @@ interface StudioBridgeLike {
     contextBudgetMode?: string;
     customContextWindow?: number | null;
     contextWindow?: number;
+    overrideSampling?: boolean;
     temperature?: number;
     topP?: number;
     maxTokens?: number;
@@ -184,7 +190,11 @@ interface StudioBridgeLike {
     updateModelSettings?: (
       providerId: string,
       modelId: string,
-      patch: { name?: string; contextLength?: number }
+      patch: {
+        name?: string;
+        contextLength?: number;
+        capabilities?: { vision?: boolean; reasoning?: boolean; tools?: boolean };
+      }
     ) => unknown;
     removeModel?: (providerId: string, modelId: string) => boolean;
     isSimulationActive?: (providerId?: string) => boolean;
@@ -225,7 +235,21 @@ interface StudioBridgeLike {
     devtoolsProblemCount?: number;
     activeTurn?: { id: string; status: string; label: string } | null;
     diffBaselineOptions?: SelectOptionItem[];
-    providerPresets?: Record<string, { name?: string; isLocal?: boolean; baseUrl?: string; needsKey?: boolean }>;
+    providerPresets?: Record<
+      string,
+      {
+        name?: string;
+        isLocal?: boolean;
+        baseUrl?: string;
+        requiresKey?: boolean;
+        needsKey?: boolean;
+        apiKeyUrl?: string;
+        logoCode?: string;
+        logoUrl?: string;
+        logoDarkUrl?: string;
+        logoPadded?: boolean;
+      }
+    >;
   };
   _editorComposerState?: {
     contextBudget?: {
@@ -329,15 +353,26 @@ function buildShellSnapshot(studio: StudioBridgeLike): EditorShellSnapshot {
       ? meta.diffBaselineOptions
       : [{ value: "latest", label: "Starter Boilerplate" }];
 
+  const rawMobilePane = studio.mobilePane || "chat";
+  const currentStageView = studio.stageView || "preview";
+  const resolvedMobilePane: EditorShellSnapshot["mobilePane"] =
+    rawMobilePane === "chat"
+      ? "chat"
+      : currentStageView === "files" || currentStageView === "diff"
+        ? "files"
+        : currentStageView === "inspector"
+          ? "inspector"
+          : "preview";
+
   return {
-    theme: themeAttr === "light" ? "light" : "dark",
+    theme: themeAttr === "dark" ? "dark" : "light",
     activeProjectId: studio.activeProjectId || "",
     activeProjectName: activeProj?.name || "No Project",
     projects,
     saveStatus: deriveSaveStatusSnapshot(meta.saveState || {}),
     chatCollapsed: Boolean(studio.layoutPrefs?.chatCollapsed),
-    mobilePane: studio.mobilePane || "chat",
-    stageView: studio.stageView || "preview",
+    mobilePane: resolvedMobilePane,
+    stageView: currentStageView,
     previewDevice: studio.preview?.currentDevice || "desktop",
     inspectMode: Boolean(studio.preview?.inspectMode),
     diffChangedCount: Number(meta.diffChangedCount || 0),
@@ -498,17 +533,33 @@ function buildComposerSnapshot(studio: StudioBridgeLike): ComposerSnapshot {
     },
   };
 
-  const readiness: ConnectBannerReadiness | null =
-    compMeta.connectReadiness ||
-    (!providerSnap.ready
+  const matchingMetaReadiness =
+    compMeta.connectReadiness &&
+    compMeta.connectReadiness.ready === false &&
+    compMeta.connectReadiness.providerName === providerSnap.providerName
+      ? compMeta.connectReadiness
+      : null;
+
+  const readiness: ConnectBannerReadiness | null = matchingMetaReadiness
+    ? {
+        ...matchingMetaReadiness,
+        requiresKey: matchingMetaReadiness.requiresKey ?? providerSnap.requiresKey,
+        apiKeyUrl: matchingMetaReadiness.apiKeyUrl || providerSnap.apiKeyUrl,
+      }
+    : !providerSnap.ready
       ? {
           ready: false,
           providerName: providerSnap.providerName,
           isLocal: providerSnap.isLocal,
-          baseUrl: providerSnap.baseUrl,
-          reason: providerSnap.tone === "offline" ? "unreachable" : "missing-key",
+          needsKey: providerSnap.requiresKey,
+          requiresKey: providerSnap.requiresKey,
+          apiKeyUrl: providerSnap.apiKeyUrl,
+          endpointUrl: providerSnap.endpointHost,
+          reason:
+            providerSnap.detail ||
+            (providerSnap.tone === "unreachable" ? "unreachable" : "missing-key"),
         }
-      : null);
+      : null;
 
   return {
     isGenerating: Boolean(studio.isGenerating),
@@ -519,10 +570,13 @@ function buildComposerSnapshot(studio: StudioBridgeLike): ComposerSnapshot {
     providerName: providerSnap.providerName,
     providerError,
     activeModelId,
-    activeModelLabel: formatComposerModelLabel(
-      activeModelId,
-      providerSnap.providerName
-    ),
+    activeModelLabel: (() => {
+      const matched = models.find(
+        (m) => m.id === activeModelId && m.providerId === providerId
+      ) || models.find((m) => m.id === activeModelId);
+      const displayLabel = matched?.name || activeModelId;
+      return formatComposerModelLabel(displayLabel, providerSnap.providerName);
+    })(),
     globalDefaultModelId,
     globalDefaultProviderId,
     isProjectOverride,
@@ -603,6 +657,7 @@ function buildDefaultModelsSnapshot(
         p?.contextWindow ||
         32768
     ),
+    overrideSampling: Boolean(p?.overrideSampling),
     temperature: typeof p?.temperature === "number" ? p.temperature : 0.7,
     topP: typeof p?.topP === "number" ? p.topP : 0.95,
     maxTokens: Number(p?.maxTokens || 16384),
@@ -795,6 +850,9 @@ function buildModelProviderSnapshot(
       apiKeyUrl: String(raw.apiKeyUrl || ""),
       docsUrl: String(raw.docsUrl || ""),
       logoCode: String(raw.logoCode || name.slice(0, 2).toUpperCase()),
+      logoUrl: String(raw.logoUrl || ""),
+      logoDarkUrl: String(raw.logoDarkUrl || ""),
+      logoPadded: Boolean(raw.logoPadded),
       hint: String(raw.hint || ""),
       endpointPresets,
       lastCheck,
@@ -854,6 +912,8 @@ class EditorShellController {
   private lookSelectRoots = new Map<string, { host: Element; root: Root }>();
   private toolApprovalRoot: Root | null = null;
   private toolApprovalHost: Element | null = null;
+  private askUserRoot: Root | null = null;
+  private askUserHost: Element | null = null;
   private mounted = false;
 
   mount(studio: StudioBridgeLike) {
@@ -1245,18 +1305,22 @@ class EditorShellController {
     function TopBarIsland() {
       const snap = useShellSnapshot();
       return (
-        <MotionConfig reducedMotion="user">
-          <EditorTopBar actions={topBarActions} snapshot={snap} />
-        </MotionConfig>
+        <IslandErrorBoundary compact name="Top bar" onReset={() => controller.sync()}>
+          <StudioMotionConfig>
+            <EditorTopBar actions={topBarActions} snapshot={snap} />
+          </StudioMotionConfig>
+        </IslandErrorBoundary>
       );
     }
 
     function StageToolbarIsland() {
       const snap = useShellSnapshot();
       return (
-        <MotionConfig reducedMotion="user">
-          <StageToolbar actions={stageActions} snapshot={snap} />
-        </MotionConfig>
+        <IslandErrorBoundary compact name="Stage toolbar" onReset={() => controller.sync()}>
+          <StudioMotionConfig>
+            <StageToolbar actions={stageActions} snapshot={snap} />
+          </StudioMotionConfig>
+        </IslandErrorBoundary>
       );
     }
 
@@ -1265,56 +1329,62 @@ class EditorShellController {
       const [menuRequest, setMenuRequest] = useState<ComposerMenuRequest | null>(null);
       useEffect(() => subscribeMenuRequest(setMenuRequest), []);
       return (
-        <MotionConfig reducedMotion="user">
-          <EditorComposer
-            actions={composerActions}
-            menuRequest={menuRequest}
-            snapshot={snap}
-          />
-        </MotionConfig>
+        <IslandErrorBoundary name="Workspace composer" onReset={() => controller.sync()}>
+          <StudioMotionConfig>
+            <EditorComposer
+              actions={composerActions}
+              menuRequest={menuRequest}
+              snapshot={snap}
+            />
+          </StudioMotionConfig>
+        </IslandErrorBoundary>
       );
     }
 
     function DiffBaselineIsland() {
       const snap = useShellSnapshot();
       return (
-        <MotionConfig reducedMotion="user">
-          <LookSelectPopover
-            ariaLabel="Diff baseline"
-            id="diffBaselineSelect"
-            onChange={(val) => {
-              studio.diffBaselineId = val;
-              studio._renderDiffView?.();
-              controller.sync();
-            }}
-            options={snap.diffBaselineOptions}
-            prefixLabel="Baseline"
-            value={snap.diffBaselineValue}
-            widthClass="w-64"
-          />
-        </MotionConfig>
+        <IslandErrorBoundary compact name="Diff baseline" onReset={() => controller.sync()}>
+          <StudioMotionConfig>
+            <LookSelectPopover
+              ariaLabel="Diff baseline"
+              id="diffBaselineSelect"
+              onChange={(val) => {
+                studio.diffBaselineId = val;
+                studio._renderDiffView?.();
+                controller.sync();
+              }}
+              options={snap.diffBaselineOptions}
+              prefixLabel="Baseline"
+              value={snap.diffBaselineValue}
+              widthClass="w-64"
+            />
+          </StudioMotionConfig>
+        </IslandErrorBoundary>
       );
     }
 
     function DevtoolsConsoleFilterIsland() {
       const snap = useShellSnapshot();
       return (
-        <MotionConfig reducedMotion="user">
-          <LookSelectPopover
-            align="right"
-            ariaLabel="Filter console level"
-            direction="up"
-            id="devtoolsConsoleLevel"
-            onChange={(val) => {
-              studio.consoleFilter = val;
-              studio._renderDevtoolsContent?.();
-              controller.sync();
-            }}
-            options={CONSOLE_FILTER_OPTIONS}
-            value={snap.consoleFilterValue}
-            widthClass="w-40"
-          />
-        </MotionConfig>
+        <IslandErrorBoundary compact name="Console filter" onReset={() => controller.sync()}>
+          <StudioMotionConfig>
+            <LookSelectPopover
+              align="right"
+              ariaLabel="Filter console level"
+              direction="up"
+              id="devtoolsConsoleLevel"
+              onChange={(val) => {
+                studio.consoleFilter = val;
+                studio._renderDevtoolsContent?.();
+                controller.sync();
+              }}
+              options={CONSOLE_FILTER_OPTIONS}
+              value={snap.consoleFilterValue}
+              widthClass="w-40"
+            />
+          </StudioMotionConfig>
+        </IslandErrorBoundary>
       );
     }
 
@@ -1383,14 +1453,14 @@ class EditorShellController {
       this.emptyStateRoot = createRoot(host);
     }
     this.emptyStateRoot?.render(
-      <MotionConfig reducedMotion="user">
+      <StudioMotionConfig>
         <ChatEmptyState
           onPickStarter={props.onPickStarter}
           projectName={props.projectName}
           starters={props.starters}
           summary={props.summary}
         />
-      </MotionConfig>
+      </StudioMotionConfig>
     );
   }
 
@@ -1426,13 +1496,13 @@ class EditorShellController {
       this.connectBannerRoot = createRoot(host);
     }
     this.connectBannerRoot?.render(
-      <MotionConfig reducedMotion="user">
+      <StudioMotionConfig>
         <ComposerConnectBanner
           onPrimaryAction={props.onPrimaryAction}
           onSimulate={props.onSimulate}
           readiness={props.readiness}
         />
-      </MotionConfig>
+      </StudioMotionConfig>
     );
   }
 
@@ -1468,13 +1538,13 @@ class EditorShellController {
       this.pinnedFilesRoot = createRoot(host);
     }
     this.pinnedFilesRoot?.render(
-      <MotionConfig reducedMotion="user">
+      <StudioMotionConfig>
         <PinnedFilesChips
           files={props.files}
           onOpenFile={props.onOpenFile}
           onUnpinFile={props.onUnpinFile}
         />
-      </MotionConfig>
+      </StudioMotionConfig>
     );
   }
 
@@ -1624,6 +1694,11 @@ class EditorShellController {
         studio._updateHomeStatusStrip?.();
         this.sync();
       },
+      onToggleOverrideSampling: (enabled) => {
+        studio.provider?.configure?.({ overrideSampling: Boolean(enabled) });
+        studio._updateSettingsParamsSummary?.();
+        this.sync();
+      },
       onChangeTemperature: (val) => {
         studio.provider?.configure?.({ temperature: val });
         this.sync();
@@ -1642,9 +1717,11 @@ class EditorShellController {
       const [snap, setSnap] = useState<DefaultModelsSnapshot>(getSnapshot);
       useEffect(() => subscribeDefaultModels(setSnap), []);
       return (
-        <MotionConfig reducedMotion="user">
-          <DefaultModelsPage actions={actions} snapshot={snap} />
-        </MotionConfig>
+        <IslandErrorBoundary name="Default models" onReset={() => controller.sync()}>
+          <StudioMotionConfig>
+            <DefaultModelsPage actions={actions} snapshot={snap} />
+          </StudioMotionConfig>
+        </IslandErrorBoundary>
       );
     }
 
@@ -1831,9 +1908,21 @@ class EditorShellController {
         studio.provider?.addManualModel?.(providerId, input);
         notifyProviderChrome();
       },
+      onActivateProvider: (providerId) => {
+        studio.provider?.activateProvider?.(providerId);
+        studio.showPromiseToast?.({
+          message: `Active build provider switched`,
+          tone: "success",
+        });
+        notifyProviderChrome();
+      },
       onUpdateModelSettings: (providerId, modelId, patch) => {
         studio.provider?.updateModelSettings?.(providerId, modelId, patch);
+        studio._populateModelSelect?.();
+        studio._updateConnectionStatus?.();
+        studio._updateHomeStatusStrip?.();
         studio._updateContextBudgetMeter?.();
+        studio._syncComposerModelEffort?.();
         this.sync();
       },
       onRemoveModel: (providerId, modelId) => {
@@ -1847,9 +1936,11 @@ class EditorShellController {
       const [snap, setSnap] = useState<ModelProviderSnapshot>(getSnapshot);
       useEffect(() => subscribeModelProvider(setSnap), []);
       return (
-        <MotionConfig reducedMotion="user">
-          <ModelProviderPage actions={actions} snapshot={snap} />
-        </MotionConfig>
+        <IslandErrorBoundary name="Model providers" onReset={() => controller.sync()}>
+          <StudioMotionConfig>
+            <ModelProviderPage actions={actions} snapshot={snap} />
+          </StudioMotionConfig>
+        </IslandErrorBoundary>
       );
     }
 
@@ -1890,9 +1981,9 @@ class EditorShellController {
       this.turnActivityRoots.set(turnId, entry);
     }
     entry.root.render(
-      <MotionConfig reducedMotion="user">
+      <StudioMotionConfig>
         <ChatTurnActivity {...props} />
-      </MotionConfig>
+      </StudioMotionConfig>
     );
   }
 
@@ -1934,9 +2025,9 @@ class EditorShellController {
       this.toolApprovalRoot = createRoot(host);
     }
     this.toolApprovalRoot?.render(
-      <MotionConfig reducedMotion="user">
+      <StudioMotionConfig>
         <ChatToolApprovalModal {...props} />
-      </MotionConfig>
+      </StudioMotionConfig>
     );
   }
 
@@ -1949,6 +2040,40 @@ class EditorShellController {
       }
       this.toolApprovalRoot = null;
       this.toolApprovalHost = null;
+    }
+  }
+
+  mountAskUser(
+    host: Element | null,
+    props: ChatAskUserModalProps
+  ) {
+    if (!host) return;
+    host.classList.add("wf-kokonut-root");
+    if (this.askUserHost !== host) {
+      try {
+        this.askUserRoot?.unmount();
+      } catch {
+        // ignore
+      }
+      this.askUserHost = host;
+      this.askUserRoot = createRoot(host);
+    }
+    this.askUserRoot?.render(
+      <StudioMotionConfig>
+        <ChatAskUserModal {...props} />
+      </StudioMotionConfig>
+    );
+  }
+
+  unmountAskUser() {
+    if (this.askUserRoot) {
+      try {
+        this.askUserRoot.unmount();
+      } catch {
+        // ignore
+      }
+      this.askUserRoot = null;
+      this.askUserHost = null;
     }
   }
 
@@ -1972,9 +2097,9 @@ class EditorShellController {
       this.lookSelectRoots.set(key, entry);
     }
     entry.root.render(
-      <MotionConfig reducedMotion="user">
+      <StudioMotionConfig>
         <LookSelectPopover {...props} />
-      </MotionConfig>
+      </StudioMotionConfig>
     );
   }
 

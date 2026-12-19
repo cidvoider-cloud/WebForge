@@ -1213,7 +1213,7 @@ export function compilePromptFromSelections(selections = {}, context = {}) {
       '2. Category defines page type. If it contradicts the brief, follow the brief.',
       layoutRule,
       '4. Motion conflicts: pick one profile. prefers-reduced-motion always wins.',
-      '5. Never ask questions. State assumptions in a 3-line note at the end.',
+      '5. If major product workflows or business rules are missing and genuinely ambiguous (e.g. how ordering, delivery/pickup, booking, or catalog browsing should work), call `ask_user` with concise recommended options (marking one recommended) plus custom input before finalizing. For minor visual polish, make smart senior-designer decisions without interrupting.',
     ].join('\n')
   );
 
@@ -1227,7 +1227,9 @@ export function compilePromptFromSelections(selections = {}, context = {}) {
     }),
   ];
   if (freedomMeta.usesTemplates && assignedSlotCount > 0) {
-    const slotSection = formatSlotSelectionsForPrompt(slotSelections, freedomMeta.level);
+    const slotSection = formatSlotSelectionsForPrompt(slotSelections, freedomMeta.level, {
+      omitCode: Boolean(context.slotsInjectedInVfs),
+    });
     if (slotSection) freedomLines.push(slotSection.trim());
   } else if (freedomMeta.usesTemplates && activeLibraryName) {
     freedomLines.push(`Style Reference Library (no component source attached): ${activeLibraryName}`);
@@ -2495,7 +2497,7 @@ export class PromptBuilder {
           ${pick
             ? `<div class="pb-slot-pick-name">${escapeHtml(pick.name)}</div>
                <div class="pb-slot-pick-lib">
-                 <span class="pb-sync-dot" style="background:${escapeHtml(pick.librarySwatch || '#F59E0B')}"></span>
+                 <span class="pb-sync-dot" style="background:${escapeHtml(pick.librarySwatch || 'var(--md-primary)')}"></span>
                  <span>${escapeHtml(pick.libraryName || pick.libraryId)}</span>
                </div>`
             : `<div class="pb-slot-desc">${escapeHtml(slot.shortDesc)}</div>`}
@@ -2525,8 +2527,13 @@ export class PromptBuilder {
               librarySwatch: picked.librarySwatch,
               name: picked.name,
               category: picked.category || slot.id,
+              slotId: slot.id,
+              slotLabel: slot.label,
               description: picked.description || '',
               code: picked.code || '',
+              auxiliaryFiles: Array.isArray(picked.auxiliaryFiles) ? picked.auxiliaryFiles : [],
+              demoCode: picked.demoCode || '',
+              isRemote: Boolean(picked.isRemote || picked.libraryId === 'watermelon-ui'),
             };
             this._renderComponentModeUI();
             this.updateLivePreview();
@@ -2765,7 +2772,7 @@ export class PromptBuilder {
         const count = manager && typeof manager.getVerifiedCount === 'function'
           ? manager.getVerifiedCount(lib)
           : (lib.elements?.length || 0);
-        const swatch = lib.swatches?.[2] || lib.swatches?.[0] || '#F59E0B';
+        const swatch = lib.swatches?.[2] || lib.swatches?.[0] || 'var(--md-primary)';
         const desc = `${count.toLocaleString()} verified`;
         return {
           id: lib.id,
@@ -3516,7 +3523,7 @@ export class PromptBuilder {
 
   goToStep(step) {
     this.currentStep = step;
-    if (step === 7 && this.promptGenerated) {
+    if (step === 7) {
       this.generatePrompt();
     } else {
       this.showStep(step);
@@ -3527,8 +3534,12 @@ export class PromptBuilder {
   nextStep() {
     if (this.currentStep < 7) {
       this.currentStep++;
-      this.showStep(this.currentStep);
-      this.renderProgress();
+      if (this.currentStep === 7) {
+        this.generatePrompt();
+      } else {
+        this.showStep(this.currentStep);
+        this.renderProgress();
+      }
     }
   }
 
@@ -3699,18 +3710,11 @@ export class PromptBuilder {
     const fill = document.getElementById('qualityFill');
     const percent = document.getElementById('qualityPercent');
     if (!fill || !percent) return;
+    const tone = getQualityMeterTone(pct);
     fill.style.width = `${pct}%`;
     percent.textContent = `${pct}%`;
-    if (pct < 40) {
-      fill.style.background = 'var(--md-error)';
-      percent.style.color = 'var(--md-error)';
-    } else if (pct < 70) {
-      fill.style.background = 'var(--md-warning)';
-      percent.style.color = 'var(--md-warning)';
-    } else {
-      fill.style.background = '#F59E0B';
-      percent.style.color = '#FBBF24';
-    }
+    fill.style.background = tone.fillToken;
+    percent.style.color = tone.textToken;
   }
 
   startOver() {
@@ -3794,12 +3798,48 @@ export class PromptBuilder {
   }
 
   continueToChat() {
-    const text = this.getPromptText().trim();
-    if (!text) return this.showToast('Generate a prompt first');
+    if (!this.getPromptText().trim()) {
+      this.generatePrompt();
+    }
+    const rawOutput = this.getPromptText().trim();
+    if (!rawOutput) return this.showToast('Generate a prompt first');
+
+    const slotSelections = this.selections?.slotSelections && typeof this.selections.slotSelections === 'object'
+      ? JSON.parse(JSON.stringify(this.selections.slotSelections))
+      : {};
+    const assignedSlots = MIX_MATCH_SECTION_SLOTS
+      .map((slot) => ({ slot, pick: slotSelections[slot.id] }))
+      .filter((entry) => entry.pick && entry.pick.name);
+
+    // When Mix & Match slots are selected, compile a clean chat brief that omits truncated raw TSX
+    // because Studio injects the full normalized component files directly into src/components/library/.
+    const studioCtx = this._getStudioPromptContext();
+    const fullCompiled = String(compilePromptFromSelections(this.selections, studioCtx)?.text || '').trim();
+    const userManuallyEdited = Boolean(rawOutput && fullCompiled && rawOutput !== fullCompiled);
+    const chatPrompt = (!userManuallyEdited && assignedSlots.length > 0)
+      ? String(compilePromptFromSelections(this.selections, {
+          ...studioCtx,
+          slotsInjectedInVfs: true,
+        })?.text || '').trim()
+      : rawOutput;
+
+    const meta = {
+      fromPromptBuilder: true,
+      siteName: String(this.selections?.siteName || '').trim(),
+      componentMode: this.selections?.componentMode || 'library',
+      freedomLevel: Number(this.selections?.aiFreedomLevel || DEFAULT_AI_FREEDOM_LEVEL),
+      slotSelections,
+      orderedSlots: assignedSlots.map(({ slot, pick }) => ({
+        ...pick,
+        slotId: slot.id,
+        slotLabel: slot.label,
+      })),
+    };
+
     const btn = document.getElementById('btnContinuePrompt');
     triggerPeakEndBurst(btn);
     closeDialogFast(document.getElementById('promptBuilderModal'), {
-      onClosed: () => this.callbacks.onContinueToChat?.(text),
+      onClosed: () => this.callbacks.onContinueToChat?.(chatPrompt, meta),
     });
   }
 
@@ -3844,3 +3884,15 @@ export class PromptBuilder {
     });
   }
 }
+
+export function getQualityMeterTone(pct) {
+  const value = Number.isFinite(Number(pct)) ? Number(pct) : 0;
+  if (value < 40) {
+    return { tier: 'low', fillToken: 'var(--md-error)', textToken: 'var(--md-error)' };
+  }
+  if (value < 70) {
+    return { tier: 'medium', fillToken: 'var(--md-warning)', textToken: 'var(--md-warning)' };
+  }
+  return { tier: 'high', fillToken: 'var(--md-success)', textToken: 'var(--md-success)' };
+}
+

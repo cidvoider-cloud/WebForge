@@ -39,8 +39,11 @@ export default function App() {
 - **DEBUG:** Fix the reported compile or runtime error with the smallest clean edit.
 - **DISCUSS:** Reply briefly in plain text without file blocks when no code edit is requested.
 
-## QUALITY RULES
-- Write valid modern React (functional components + hooks) with realistic domain copy (no lorem ipsum), accessible semantic HTML (\`<header>\`, \`<main>\`, \`<nav>\`, \`<section>\`, \`<footer>\`), clean responsive layouts, and valid escaped strings.`;
+## QUALITY & ART DIRECTION RULES
+- **Domain-Adaptive Design:** Match the visual palette, typography, and atmosphere to the brand and subject (e.g. warm cream/paper & espresso tones for an artisanal roastery, bright editorial layouts for magazines/architecture, crisp light or focused dark themes for software). Never force dark charcoal/neon-green SaaS cards onto unrelated domains unless requested.
+- **Rich Real Imagery:** Include real high-resolution photography (\`<img src="..." alt="..." className="... object-cover" />\`) using curated Unsplash URLs (or results returned by the \`search_images\` tool) for hero banners, products, editorial stories, and avatars. Never leave visual-heavy websites with zero images or broken placeholders.
+- **Complete Interactive Controls:** Every button, nav link, filter tab, cart/menu drawer, modal, and form MUST visibly work when clicked—for example, clicking a Cart button must open a visible slide-over cart drawer even when the cart has 0 items, with quantity controls and checkout summary.
+- **Clean Modern React:** Write valid functional components + hooks with realistic domain copy (no lorem ipsum), accessible semantic HTML (\`<header>\`, \`<main>\`, \`<nav>\`, \`<section>\`, \`<footer>\`), clean responsive layouts with zero horizontal overflow, and valid escaped strings.`;
 
 export const BUILTIN_SKILLS = [
   {

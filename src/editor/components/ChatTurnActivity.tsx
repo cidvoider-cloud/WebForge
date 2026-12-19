@@ -231,7 +231,10 @@ export function ChatTurnActivity({
 
       {/* 4. Verbatim Kokonut AIToolCalls for live & completed tool invocations */}
       {toolCalls.length > 0 ? (
-        <AIToolCalls calls={toolCalls} className="max-w-none" />
+        <AIToolCalls
+          calls={toolCalls}
+          className="max-w-none [&_button]:max-w-full [&_button]:whitespace-nowrap [&_button>*]:shrink-0 [&_button>span:first-child>span:nth-child(n+6)]:hidden"
+        />
       ) : null}
 
       {/* 5. Verbatim Kokonut AIConnect when provider key is missing or local runtime is offline */}

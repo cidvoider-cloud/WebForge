@@ -34,6 +34,17 @@ export const CROSS_LIBRARY_FILTERS = Object.freeze([
 const REMOTE_CATALOG_IDS = ['watermelon-ui', 'kokonut-ui', 'hyperui', 'awesome-components', 'shadcn-ui'];
 
 /**
+ * Pure helper generating a theme-aware empty preview srcdoc for the Section Swapper stage.
+ * @param {'light' | 'dark'} [theme='light']
+ */
+export function buildEmptySwapPreviewSrcdoc(theme = 'light') {
+  const isDark = theme === 'dark';
+  const bg = isDark ? '#080809' : '#FAFAFA';
+  const color = isDark ? '#A1A1AA' : '#52525B';
+  return `<!doctype html><html><body style="margin:0;background:${bg};color:${color};font:500 13px/1.5 -apple-system,BlinkMacSystemFont,'Inter',sans-serif;display:grid;place-items:center;height:100vh">Select a component to preview</body></html>`;
+}
+
+/**
  * Unified cross-library component search across local packs (21st.dev, DESIGN.md, Built-in, Custom)
  * and remote server-indexed catalogs (Watermelon UI, Kokonut UI, HyperUI, Awesome Components, shadcn/ui).
  */
@@ -170,7 +181,7 @@ export class SectionSwapModalController {
     this.blocksFirst = true;
     this.adherence = 'adapt'; // 'adapt' | 'strict'
     this.previewMode = 'preview'; // 'preview' | 'code'
-    this.previewTheme = 'dark';
+    this.previewTheme = 'light';
     this.inspectedElement = null;
     this.candidates = [];
     this.selectedCandidate = null;
@@ -283,7 +294,7 @@ export class SectionSwapModalController {
     const noteInput = document.getElementById('swapNoteInput');
     if (noteInput) noteInput.value = '';
 
-    this.previewTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    this.previewTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
     const lbl = document.getElementById('swapPreviewThemeLabel');
     if (lbl) lbl.textContent = this.previewTheme === 'dark' ? 'Light' : 'Dark';
 
@@ -430,10 +441,7 @@ export class SectionSwapModalController {
         <button type="button" class="swap-cand-item${isSelected ? ' selected' : ''}" data-cand-idx="${idx}">
           <span class="swap-cand-top">
             <span class="swap-cand-name">${escapeHtml(item.name)}</span>
-            <span class="swap-cand-lib">
-              <span class="swap-cand-dot" style="background:${escapeHtml(item.librarySwatch)}"></span>
-              ${escapeHtml(item.libraryName)}
-            </span>
+            <span class="swap-cand-lib">${escapeHtml(item.libraryName)}</span>
           </span>
           <span class="swap-cand-desc">${escapeHtml(item.description || item.category || 'UI component')}</span>
         </button>
@@ -488,7 +496,7 @@ export class SectionSwapModalController {
         codePre.textContent = '';
       }
       const iframe = document.getElementById('swapPreviewIframe');
-      if (iframe) iframe.srcdoc = '<!doctype html><html><body style="margin:0;background:#0d0d10;color:#71717a;font:13px/1.5 system-ui;display:grid;place-items:center;height:100vh">Select a component to preview</body></html>';
+      if (iframe) iframe.srcdoc = buildEmptySwapPreviewSrcdoc(this.previewTheme);
       return;
     }
 
@@ -522,7 +530,10 @@ export class SectionSwapModalController {
       iframe.srcdoc = srcdoc;
     } catch {
       const fallback = escapeHtml(cand.code || cand.name).slice(0, 600);
-      iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:20px;background:#111;color:#e4e4e7;font:12px/1.5 monospace"><pre>${fallback}</pre></body></html>`;
+      const isDark = this.previewTheme === 'dark';
+      const bg = isDark ? '#080809' : '#FAFAFA';
+      const fg = isDark ? '#E4E4E7' : '#18181B';
+      iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:20px;background:${bg};color:${fg};font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace"><pre>${fallback}</pre></body></html>`;
     }
   }
 

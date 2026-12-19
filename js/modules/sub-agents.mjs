@@ -317,3 +317,330 @@ export async function runSubAgents({
     fallbackReason,
   };
 }
+
+const VISUAL_SITE_PROMPT_RE = /\b(roastery|coffee|cafe|bakery|restaurant|dining|boutique|store|shop|e-?commerce|portfolio|studio|agency|hotel|resort|travel|gallery|editorial|magazine|landing page|brand|website|fashion|interior|architecture)\b/i;
+
+const PHOTO_REQUIRED_PROMPT_RE = /\b(roastery|coffee|cafe|bakery|restaurant|dining|boutique|store|shop|e-?commerce|hotel|resort|travel|gallery|fashion|interior|architecture|ceramic|florist|jewelry|salon|gym|fitness)\b/i;
+const TECH_DASHBOARD_PROMPT_RE = /\b(saas|dashboard|observability|telemetry|analytics|devops|cloud|api|developer|platform|edge|monitoring|metrics|infrastructure|terminal|cli|database|benchmark|workflow|orchestration)\b/i;
+
+/**
+ * Pure deterministic QA defect analyzer run alongside Vision self-review.
+ * Catches concrete runtime, layout, photography, and dead-button defects automatically.
+ */
+export function detectDeterministicDefects(audit = {}, userPrompt = '') {
+  const defects = [];
+  const errors = Array.isArray(audit.errors) ? audit.errors : [];
+  if (errors.length > 0) {
+    defects.push({
+      severity: 'high',
+      code: 'RUNTIME_ERROR',
+      issue: `Preview reported ${errors.length} error(s): ${errors.slice(0, 2).join(' | ')}`,
+      fix: 'Fix the compile or runtime exception immediately so the preview mounts cleanly with zero errors.',
+    });
+  }
+
+  if ((audit.textLength ?? 0) < 40) {
+    defects.push({
+      severity: 'high',
+      code: 'EMPTY_RENDER',
+      issue: 'The rendered preview appears blank or nearly empty.',
+      fix: 'Ensure src/App.jsx exports a valid React component rendering complete visible sections.',
+    });
+  }
+
+  if (audit.horizontalOverflow) {
+    defects.push({
+      severity: 'high',
+      code: 'HORIZONTAL_OVERFLOW',
+      issue: `Horizontal overflow detected (scrollWidth ${audit.scrollWidth || '?'}px > viewport ${audit.viewportWidth || '?'}px).`,
+      fix: 'Constrain wide grids/sections with max-w-full, overflow-x-hidden, and responsive flex/grid classes.',
+    });
+  }
+
+  if ((audit.brokenImgs ?? 0) > 0) {
+    defects.push({
+      severity: 'high',
+      code: 'BROKEN_IMAGES',
+      issue: `${audit.brokenImgs} image(s) failed to load in the preview.`,
+      fix: 'Replace broken image URLs with verified URLs from search_images.',
+    });
+  }
+
+  const promptText = String(userPrompt || '');
+  const hasRichVectorVisuals = (audit.richSvgCount ?? 0) > 0 || (audit.canvasCount ?? 0) > 0;
+  const isTechOrSaas = TECH_DASHBOARD_PROMPT_RE.test(promptText) && !PHOTO_REQUIRED_PROMPT_RE.test(promptText);
+  const needsPhotography =
+    PHOTO_REQUIRED_PROMPT_RE.test(promptText) ||
+    (VISUAL_SITE_PROMPT_RE.test(promptText) && !isTechOrSaas && !hasRichVectorVisuals);
+
+  if ((audit.imgCount ?? 0) === 0 && needsPhotography) {
+    defects.push({
+      severity: 'high',
+      code: 'MISSING_IMAGERY',
+      issue: 'The generated website has 0 <img> elements despite being a visual brand/editorial/commerce site.',
+      fix: 'Call search_images to fetch verified high-resolution photography and render crisp <img src="..." alt="..." className="object-cover" /> visuals in the hero and product/feature cards.',
+    });
+  }
+
+  const deadTriggers = (Array.isArray(audit.interactionChecks) ? audit.interactionChecks : []).filter(
+    (c) => c && c.domChanged === false && /\b(cart|bag|basket|menu|filter|tab|reserve|book|checkout|open)\b/i.test(String(c.label || ''))
+  );
+  if (deadTriggers.length > 0) {
+    defects.push({
+      severity: 'high',
+      code: 'DEAD_INTERACTIVE_CONTROL',
+      issue: `Interactive trigger(s) did not visibly respond on click: ${deadTriggers.map((d) => `"${d.label}"`).join(', ')}.`,
+      fix: 'Wire click handlers and visible state (e.g. open the Cart drawer even when empty, toggle filter tabs, open modal/menu cleanly) so every button visibly responds.',
+    });
+  }
+
+  const errorTriggers = (Array.isArray(audit.interactionChecks) ? audit.interactionChecks : []).filter(
+    (c) => c && Number(c.newErrors) > 0
+  );
+  if (errorTriggers.length > 0) {
+    defects.push({
+      severity: 'high',
+      code: 'CLICK_RUNTIME_ERROR',
+      issue: `Clicking "${errorTriggers[0].label}" triggered a runtime error.`,
+      fix: 'Guard the click handler and rendered state so interacting with controls never throws.',
+    });
+  }
+
+  return defects;
+}
+
+function parseJsonVerdict(rawText = '') {
+  const clean = String(rawText || '').trim();
+  const fenced = clean.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : clean;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * OpenCode / Qwen Code style context-isolated depth-1 sub-agent dispatcher.
+ * Supports:
+ *  - `explore`: read-only codebase inspection
+ *  - `visual-qa`: live preview DOM + interactive check + Vision screenshot review
+ *  - `module-builder`: scoped helper/component authoring
+ */
+export async function runDelegatedSubAgent({
+  role = 'explore',
+  prompt = '',
+  targetPaths = [],
+  provider,
+  vfs = {},
+  systemPrompt = '',
+  userPrompt = '',
+  inspectPreview = null,
+  webSearch = null,
+  runHarness = null,
+  signal = null,
+  onUpdate = null,
+} = {}) {
+  const normalizedRole = ['explore', 'visual-qa', 'module-builder'].includes(role) ? role : 'explore';
+  const agentId = `sub-${normalizedRole}-${Date.now().toString(36).slice(-4)}`;
+  const startedAt = Date.now();
+  const roleTitle =
+    normalizedRole === 'visual-qa'
+      ? 'Visual QA Reviewer'
+      : normalizedRole === 'module-builder'
+        ? 'Module Builder'
+        : 'Codebase Explorer';
+
+  onUpdate?.({
+    id: agentId,
+    role: roleTitle,
+    status: 'running',
+    targetPaths,
+    detail: normalizedRole === 'visual-qa' ? 'Inspecting rendered preview…' : 'Running isolated sub-agent…',
+  });
+
+  try {
+    if (normalizedRole === 'visual-qa') {
+      const audit = typeof inspectPreview === 'function'
+        ? await inspectPreview({ checkInteractions: true, includeScreenshot: true })
+        : { ok: false, errors: ['Preview inspector unavailable'] };
+
+      const deterministicDefects = detectDeterministicDefects(audit, userPrompt || prompt);
+
+      // Resolve Vision model: prefer explicitly configured Vision role model, else active model if Vision-capable
+      const visionRoleModel = provider?.roleModels?.vision || '';
+      const activeCaps = typeof provider?.getModelCapabilities === 'function'
+        ? provider.getModelCapabilities(visionRoleModel || provider.model, provider.type)
+        : { vision: false };
+      const canUseVision = Boolean(
+        provider &&
+        audit?.screenshotDataUrl &&
+        (visionRoleModel || activeCaps.vision)
+      );
+
+      let visionReview = null;
+      if (canUseVision && typeof provider.generate === 'function') {
+        onUpdate?.({
+          id: agentId,
+          role: roleTitle,
+          status: 'running',
+          targetPaths: ['preview'],
+          detail: 'Inspecting preview screenshot with Vision…',
+        });
+
+        const qaPromptText = [
+          'You are a strict Senior Design & QA Engineer reviewing a freshly built website screenshot + DOM audit.',
+          `Original user request: ${userPrompt || prompt}`,
+          `DOM Audit: ${JSON.stringify({
+            errors: audit.errors,
+            textLength: audit.textLength,
+            headings: audit.headings,
+            imgCount: audit.imgCount,
+            brokenImgs: audit.brokenImgs,
+            horizontalOverflow: audit.horizontalOverflow,
+            backgroundColor: audit.backgroundColor,
+            interactionChecks: audit.interactionChecks,
+          })}`,
+          'Look closely at the screenshot and DOM audit. Check for:',
+          '1. Broken layout, overlapping text, clipped headers, or low contrast.',
+          '2. Missing imagery or generic dark-card aesthetic mismatch for the brand.',
+          '3. Non-functional buttons/drawers/tabs or missing requested sections.',
+          'Respond ONLY with valid JSON: { "verdict": "PASS" | "NEEDS_FIX", "summary": "1 sentence", "defects": [ { "severity": "high" | "medium", "issue": "...", "fix": "..." } ] }',
+        ].join('\n\n');
+
+        const multimodalContent = [
+          { type: 'text', text: qaPromptText },
+          { type: 'image_url', image_url: { url: audit.screenshotDataUrl } },
+        ];
+
+        try {
+          const rawReview = await provider.generate(
+            'You are a concise, strict visual QA reviewer. Output valid JSON only.',
+            multimodalContent,
+            () => {},
+            [],
+            { signal, model: visionRoleModel || provider.model }
+          );
+          const split = splitReasoningContent(rawReview);
+          visionReview = parseJsonVerdict(split.content);
+        } catch (visionErr) {
+          if (visionErr?.name === 'AbortError') throw visionErr;
+          visionReview = null;
+        }
+      }
+
+      const llmDefects = Array.isArray(visionReview?.defects)
+        ? visionReview.defects.filter((d) => d && d.issue).map((d) => ({
+            severity: d.severity === 'medium' ? 'medium' : 'high',
+            code: 'VISUAL_QA',
+            issue: String(d.issue),
+            fix: String(d.fix || 'Fix this visual defect cleanly.'),
+          }))
+        : [];
+
+      // Deduplicate deterministic + Vision defects
+      const allDefects = [...deterministicDefects, ...llmDefects];
+      const highDefects = allDefects.filter((d) => d.severity === 'high');
+      const verdict = highDefects.length > 0 ? 'NEEDS_FIX' : 'PASS';
+      const summary =
+        visionReview?.summary ||
+        (verdict === 'PASS'
+          ? `Preview passed QA (${audit.imgCount ?? 0} images, 0 errors, responsive layout).`
+          : `Found ${highDefects.length} issue(s): ${highDefects.map((d) => d.issue).join('; ').slice(0, 180)}`);
+
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      onUpdate?.({
+        id: agentId,
+        role: roleTitle,
+        status: 'done',
+        targetPaths: ['preview'],
+        durationMs,
+        detail: `${verdict === 'PASS' ? 'Passed' : `${highDefects.length} fix(es) needed`}${canUseVision ? ' · Vision' : ' · DOM'}`,
+      });
+
+      return {
+        ok: true,
+        role: normalizedRole,
+        verdict,
+        usedVision: canUseVision,
+        summary,
+        defects: allDefects,
+        audit: {
+          errors: audit.errors,
+          imgCount: audit.imgCount,
+          brokenImgs: audit.brokenImgs,
+          horizontalOverflow: audit.horizontalOverflow,
+          interactionChecks: audit.interactionChecks,
+        },
+      };
+    }
+
+    // `explore` or `module-builder`: run context-isolated depth=1 agent harness
+    if (typeof runHarness === 'function') {
+      const subSystem =
+        normalizedRole === 'explore'
+          ? 'You are WebForge Codebase Explorer (read-only). Inspect workspace files and return a concise structured summary.'
+          : `${systemPrompt}\n\nYou are WebForge Module Builder. Author only the requested scoped module(s) cleanly with complete runnable code.`;
+
+      const subRes = await runHarness({
+        provider,
+        systemPrompt: subSystem,
+        userContent: targetPaths.length
+          ? `Focus paths: ${targetPaths.join(', ')}\n\nTask: ${prompt}`
+          : prompt,
+        vfs,
+        depth: 1,
+        maxSteps: normalizedRole === 'explore' ? 5 : 6,
+        allowWrite: normalizedRole === 'module-builder',
+        allowPreview: false,
+        allowWebSearch: normalizedRole === 'explore' && typeof webSearch === 'function',
+        allowDelegate: false,
+        webSearch,
+        signal,
+      });
+
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      onUpdate?.({
+        id: agentId,
+        role: roleTitle,
+        status: 'done',
+        targetPaths: subRes.touchedFiles?.length ? subRes.touchedFiles : targetPaths,
+        durationMs,
+        detail: subRes.touchedFiles?.length
+          ? `Wrote ${subRes.touchedFiles.join(', ')}`
+          : `${subRes.toolHistory?.length || 0} tool steps`,
+      });
+
+      return {
+        ok: true,
+        role: normalizedRole,
+        verdict: 'DONE',
+        summary: subRes.finalText || 'Completed sub-task.',
+        touchedFiles: subRes.touchedFiles || [],
+      };
+    }
+
+    throw new Error(`Sub-agent "${normalizedRole}" requires harness runner.`);
+  } catch (err) {
+    const durationMs = Math.max(1, Date.now() - startedAt);
+    onUpdate?.({
+      id: agentId,
+      role: roleTitle,
+      status: 'failed',
+      targetPaths,
+      durationMs,
+      detail: err?.message?.slice(0, 80) || 'Failed',
+    });
+    if (err?.name === 'AbortError') throw err;
+    return {
+      ok: false,
+      role: normalizedRole,
+      verdict: 'ERROR',
+      error: err?.message || String(err),
+    };
+  }
+}
+

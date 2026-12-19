@@ -1,4 +1,4 @@
-import { Loader2 } from "lucide-react";
+import { ExternalLink, Loader2 } from "lucide-react";
 import { useState } from "react";
 import {
   deriveConnectBannerCopy,
@@ -61,6 +61,20 @@ export function ComposerConnectBanner({
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
+        {copy.apiKeyUrl && (
+          <a
+            className="inline-flex h-7 items-center gap-1 rounded-full bg-blue-950/10 px-2.5 text-xs font-medium text-blue-950 outline-hidden transition-colors duration-150 hover:bg-blue-950/15 focus-visible:ring-2 focus-visible:ring-blue-500/50 dark:bg-white/10 dark:text-zinc-100 dark:hover:bg-white/15"
+            data-composer-connect="get-key"
+            href={copy.apiKeyUrl}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            <span className="sm:hidden">Get key</span>
+            <span className="hidden sm:inline">Get API key</span>
+            <ExternalLink aria-hidden="true" className="size-3 opacity-75" strokeWidth={2} />
+          </a>
+        )}
+
         <button
           className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-zinc-600 outline-hidden transition-colors duration-150 hover:bg-black/5 hover:text-zinc-900 focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
           data-composer-connect="simulate"

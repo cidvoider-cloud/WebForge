@@ -16,9 +16,8 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ComposerSkillItem } from "@/editor/lib/composer-state";
+import { useMotionProfile } from "@/editor/lib/motion-presets";
 import { cn } from "@/lib/utils";
-
-const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 
 type AddMenuPanel = "main" | "skills" | "pin";
 
@@ -69,6 +68,7 @@ export function ComposerAddPopover({
   onOpenProjectMemory,
   onVerifyFix,
 }: ComposerAddPopoverProps) {
+  const profile = useMotionProfile();
   const [panel, setPanel] = useState<AddMenuPanel>(initialSubPanel);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -145,17 +145,17 @@ export function ComposerAddPopover({
           <motion.div
             animate={{ opacity: 1, scale: 1, y: 0 }}
             aria-label="Add to prompt"
-            className="absolute bottom-full left-0 z-50 mb-2 w-72 max-w-[calc(100vw-2rem)] origin-bottom-left rounded-2xl bg-white p-1.5 shadow-[0_8px_24px_-8px_rgb(0_0_0/0.18)] ring-1 ring-black/10 dark:bg-zinc-900 dark:ring-white/10"
+            className="absolute bottom-full left-0 z-50 mb-2 w-72 max-w-[calc(100vw-2rem)] origin-bottom-left rounded-2xl bg-white p-1.5 shadow-[0_16px_38px_-8px_rgb(15_23_42/0.20)] ring-1 ring-slate-900/12 dark:bg-zinc-900 dark:ring-white/10"
             exit={{
               opacity: 0,
-              scale: 0.97,
+              scale: 0.96,
               y: 4,
-              transition: { duration: 0.12, ease: EASE_OUT },
+              transition: profile.exitFast,
             }}
             id={menuId}
-            initial={{ opacity: 0, scale: 0.97, y: 4 }}
+            initial={{ opacity: 0, scale: 0.96, y: 5 }}
             role="dialog"
-            transition={{ duration: 0.16, ease: EASE_OUT }}
+            transition={profile.springPopover}
           >
             {panel === "main" && (
               <div className="space-y-0.5">

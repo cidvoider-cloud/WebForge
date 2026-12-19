@@ -11,9 +11,11 @@ import {
   Thermometer,
   Zap,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { LookSelectPopover } from "@/editor/components/LookSelectPopover";
 import { ModelPicker } from "@/editor/components/ModelPicker";
 import type { ModelCatalogItem } from "@/editor/lib/model-picker";
+import { useMotionProfile } from "@/editor/lib/motion-presets";
 import type { SelectOptionItem } from "@/editor/lib/shell-state";
 import { cn } from "@/lib/utils";
 
@@ -36,6 +38,7 @@ export interface DefaultModelsSnapshot {
   contextBudgetMode: string;
   contextBudgetLabel: string;
   customContextWindow: number;
+  overrideSampling: boolean;
   temperature: number;
   topP: number;
   maxTokens: number;
@@ -56,6 +59,7 @@ export interface DefaultModelsActions {
   onToggleDisableThinking: (disabled: boolean) => void;
   onSelectContextPreset: (mode: "auto" | "preset" | "custom", tokens?: number) => void;
   onChangeCustomContext: (tokens: number) => void;
+  onToggleOverrideSampling: (enabled: boolean) => void;
   onChangeTemperature: (val: number) => void;
   onChangeTopP: (val: number) => void;
   onChangeMaxTokens: (val: number) => void;
@@ -95,15 +99,15 @@ function RowFrame({
       <div className="flex min-w-0 items-start gap-2.5 sm:pr-3">
         <span
           aria-hidden="true"
-          className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-black/5 text-zinc-500 dark:bg-white/5 dark:text-zinc-400"
+          className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600 ring-1 ring-slate-900/8 dark:bg-white/5 dark:text-zinc-400 dark:ring-0"
         >
           {icon}
         </span>
         <div className="min-w-0">
-          <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+          <p className="text-xs font-semibold text-slate-900 dark:font-medium dark:text-zinc-100">
             {label}
           </p>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600 dark:text-zinc-400">
             {description}
           </p>
         </div>
@@ -120,6 +124,7 @@ export function DefaultModelsPage({
   snapshot: DefaultModelsSnapshot;
   actions: DefaultModelsActions;
 }) {
+  const profile = useMotionProfile();
   const reliabilityOptions: SelectOptionItem[] = [
     {
       value: "auto",
@@ -133,20 +138,20 @@ export function DefaultModelsPage({
   return (
     <div className="space-y-6 pb-8">
       <header className="space-y-1">
-        <h1 className="text-base font-medium tracking-tight text-zinc-900 dark:text-zinc-100">
+        <h1 className="text-base font-semibold tracking-tight text-slate-900 dark:font-medium dark:text-zinc-100">
           Default models
         </h1>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+        <p className="text-xs text-slate-600 dark:text-zinc-400">
           Assign searchable default models by task and tune generation parameters.
         </p>
       </header>
 
       {/* Models Card */}
       <section aria-label="Role models">
-        <h2 className="mb-2 px-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+        <h2 className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:font-medium dark:text-zinc-500">
           Models
         </h2>
-        <div className="divide-y divide-zinc-100 rounded-2xl bg-white ring-1 ring-black/10 dark:divide-white/10 dark:bg-zinc-900 dark:ring-white/10">
+        <div className="divide-y divide-slate-200/80 rounded-2xl bg-white shadow-[0_1px_3px_rgb(15_23_42/0.06),0_6px_18px_-8px_rgb(15_23_42/0.08)] ring-1 ring-slate-900/10 dark:divide-white/10 dark:bg-zinc-900 dark:shadow-none dark:ring-white/10">
           <RowFrame
             description="Primary model used for code generation and edits when no project override is set."
             icon={<Code2 className="size-3.5" strokeWidth={2} />}
@@ -259,10 +264,10 @@ export function DefaultModelsPage({
 
       {/* Generation Card */}
       <section aria-label="Generation parameters">
-        <h2 className="mb-2 px-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+        <h2 className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:font-medium dark:text-zinc-500">
           Generation
         </h2>
-        <div className="divide-y divide-zinc-100 rounded-2xl bg-white ring-1 ring-black/10 dark:divide-white/10 dark:bg-zinc-900 dark:ring-white/10">
+        <div className="divide-y divide-slate-200/80 rounded-2xl bg-white shadow-[0_1px_3px_rgb(15_23_42/0.06),0_6px_18px_-8px_rgb(15_23_42/0.08)] ring-1 ring-slate-900/10 dark:divide-white/10 dark:bg-zinc-900 dark:shadow-none dark:ring-white/10">
           <RowFrame
             description={`Controls slot strictness and per-stage budgets. Active: ${snapshot.inferredTierLabel}.`}
             icon={<ShieldCheck className="size-3.5" strokeWidth={2} />}
@@ -286,7 +291,7 @@ export function DefaultModelsPage({
           >
             <div
               aria-label="Thinking budget presets"
-              className="inline-flex h-8 items-center rounded-full bg-zinc-100 p-0.5 dark:bg-white/5"
+              className="inline-flex h-8 items-center rounded-full bg-slate-200/75 p-0.5 dark:bg-white/5"
               role="group"
             >
               {THINKING_STOPS.map((stop) => {
@@ -297,16 +302,24 @@ export function DefaultModelsPage({
                   <button
                     aria-pressed={active}
                     className={cn(
-                      "h-7 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                      "relative h-7 rounded-full px-2.5 text-xs font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                       active
-                        ? "bg-white text-zinc-900 shadow-[0_1px_2px_rgb(0_0_0/0.08)] ring-1 ring-black/5 dark:bg-zinc-700 dark:text-white dark:ring-white/10"
-                        : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                        ? "font-semibold text-blue-950 dark:font-medium dark:text-white"
+                        : "text-slate-600 hover:text-slate-950 dark:text-zinc-400 dark:hover:text-zinc-100"
                     )}
                     key={stop.id}
                     onClick={() => actions.onSelectThinkingLevel(stop.id)}
                     type="button"
                   >
-                    {stop.label}
+                    {active && (
+                      <motion.span
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgb(15_23_42/0.12)] ring-1 ring-slate-900/10 dark:bg-zinc-700 dark:shadow-none dark:ring-white/10"
+                        layoutId="dm-thinking-budget-pill"
+                        transition={profile.springGlider}
+                      />
+                    )}
+                    <span className="relative z-10">{stop.label}</span>
                   </button>
                 );
               })}
@@ -322,10 +335,10 @@ export function DefaultModelsPage({
               aria-checked={snapshot.disableThinking}
               aria-label="Disable thinking"
               className={cn(
-                "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                 snapshot.disableThinking
-                  ? "bg-zinc-900 dark:bg-white"
-                  : "bg-black/15 dark:bg-white/15"
+                  ? "bg-emerald-500"
+                  : "bg-slate-300 dark:bg-zinc-700"
               )}
               id="stGenDisableThinking"
               onClick={() =>
@@ -334,12 +347,12 @@ export function DefaultModelsPage({
               role="switch"
               type="button"
             >
-              <span
+              <motion.span
+                animate={{ x: snapshot.disableThinking ? 16 : 0 }}
                 aria-hidden="true"
-                className={cn(
-                  "size-5 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.2)] transition-transform duration-150 dark:bg-zinc-900",
-                  snapshot.disableThinking ? "translate-x-4" : "translate-x-0"
-                )}
+                className="block size-5 rounded-full bg-white shadow-xs"
+                initial={false}
+                transition={profile.springSnappy}
               />
             </button>
           </RowFrame>
@@ -352,7 +365,7 @@ export function DefaultModelsPage({
             <div className="flex flex-col items-end gap-2">
               <div
                 aria-label="Context budget presets"
-                className="inline-flex h-8 items-center rounded-full bg-zinc-100 p-0.5 dark:bg-white/5"
+                className="inline-flex h-8 items-center rounded-full bg-slate-200/75 p-0.5 dark:bg-white/5"
                 role="group"
               >
                 {CONTEXT_PRESETS.map((preset) => {
@@ -367,10 +380,10 @@ export function DefaultModelsPage({
                     <button
                       aria-pressed={active}
                       className={cn(
-                        "h-7 rounded-full px-2.5 text-xs font-medium tabular-nums outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                        "relative h-7 rounded-full px-2.5 text-xs font-medium tabular-nums outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                         active
-                          ? "bg-white text-zinc-900 shadow-[0_1px_2px_rgb(0_0_0/0.08)] ring-1 ring-black/5 dark:bg-zinc-700 dark:text-white dark:ring-white/10"
-                          : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                          ? "font-semibold text-blue-950 dark:font-medium dark:text-white"
+                          : "text-slate-600 hover:text-slate-950 dark:text-zinc-400 dark:hover:text-zinc-100"
                       )}
                       key={preset.id}
                       onClick={() =>
@@ -385,7 +398,15 @@ export function DefaultModelsPage({
                       }
                       type="button"
                     >
-                      {preset.label}
+                      {active && (
+                        <motion.span
+                          aria-hidden="true"
+                          className="absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgb(15_23_42/0.12)] ring-1 ring-slate-900/10 dark:bg-zinc-700 dark:shadow-none dark:ring-white/10"
+                          layoutId="dm-context-budget-pill"
+                          transition={profile.springGlider}
+                        />
+                      )}
+                      <span className="relative z-10">{preset.label}</span>
                     </button>
                   );
                 })}
@@ -418,67 +439,107 @@ export function DefaultModelsPage({
           </RowFrame>
 
           <RowFrame
-            description="Sampling randomness between 0.0 and 2.0."
-            icon={<Thermometer className="size-3.5" strokeWidth={2} />}
-            label="Temperature"
-          >
-            <input
-              aria-label="Temperature"
-              className="h-8 w-24 rounded-lg bg-black/5 px-2.5 text-right text-xs tabular-nums text-zinc-900 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100"
-              id="stGenTemp"
-              max={2}
-              min={0}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (Number.isFinite(v)) actions.onChangeTemperature(v);
-              }}
-              step={0.1}
-              type="number"
-              value={snapshot.temperature}
-            />
-          </RowFrame>
-
-          <RowFrame
-            description="Nucleus sampling probability cutoff between 0.0 and 1.0."
+            description={
+              snapshot.overrideSampling
+                ? "Sending custom temperature, top-p, and max tokens on every request."
+                : "Using provider and model defaults — recommended for local & reasoning models."
+            }
             icon={<SlidersHorizontal className="size-3.5" strokeWidth={2} />}
-            label="Top-P"
+            label="Override provider sampling"
           >
-            <input
-              aria-label="Top-P"
-              className="h-8 w-24 rounded-lg bg-black/5 px-2.5 text-right text-xs tabular-nums text-zinc-900 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100"
-              id="stGenTopP"
-              max={1}
-              min={0}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (Number.isFinite(v)) actions.onChangeTopP(v);
-              }}
-              step={0.05}
-              type="number"
-              value={snapshot.topP}
-            />
+            <button
+              aria-checked={snapshot.overrideSampling}
+              aria-label="Override provider sampling"
+              className={cn(
+                "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                snapshot.overrideSampling
+                  ? "bg-emerald-500"
+                  : "bg-slate-300 dark:bg-zinc-700"
+              )}
+              data-testid="switch-override-sampling"
+              id="stGenOverrideSampling"
+              onClick={() =>
+                actions.onToggleOverrideSampling(!snapshot.overrideSampling)
+              }
+              role="switch"
+              type="button"
+            >
+              <motion.span
+                animate={{ x: snapshot.overrideSampling ? 16 : 0 }}
+                aria-hidden="true"
+                className="block size-5 rounded-full bg-white shadow-xs"
+                initial={false}
+                transition={profile.springSnappy}
+              />
+            </button>
           </RowFrame>
 
-          <RowFrame
-            description="Upper token budget per generated response."
-            icon={<ArrowUpRight className="size-3.5" strokeWidth={2} />}
-            label="Max output tokens"
-          >
-            <input
-              aria-label="Max output tokens"
-              className="h-8 w-28 rounded-lg bg-black/5 px-2.5 text-right text-xs tabular-nums text-zinc-900 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100"
-              id="stGenMaxTokens"
-              max={128000}
-              min={1024}
-              onChange={(e) => {
-                const v = parseInt(e.target.value, 10);
-                if (Number.isFinite(v) && v > 0) actions.onChangeMaxTokens(v);
-              }}
-              step={1024}
-              type="number"
-              value={snapshot.maxTokens}
-            />
-          </RowFrame>
+          {snapshot.overrideSampling && (
+            <>
+              <RowFrame
+                description="Sampling randomness between 0.0 and 2.0."
+                icon={<Thermometer className="size-3.5" strokeWidth={2} />}
+                label="Temperature"
+              >
+                <input
+                  aria-label="Temperature"
+                  className="h-8 w-24 rounded-lg bg-black/5 px-2.5 text-right text-xs tabular-nums text-zinc-900 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100"
+                  id="stGenTemp"
+                  max={2}
+                  min={0}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v)) actions.onChangeTemperature(v);
+                  }}
+                  step={0.1}
+                  type="number"
+                  value={snapshot.temperature}
+                />
+              </RowFrame>
+
+              <RowFrame
+                description="Nucleus sampling probability cutoff between 0.0 and 1.0."
+                icon={<SlidersHorizontal className="size-3.5" strokeWidth={2} />}
+                label="Top-P"
+              >
+                <input
+                  aria-label="Top-P"
+                  className="h-8 w-24 rounded-lg bg-black/5 px-2.5 text-right text-xs tabular-nums text-zinc-900 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100"
+                  id="stGenTopP"
+                  max={1}
+                  min={0}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v)) actions.onChangeTopP(v);
+                  }}
+                  step={0.05}
+                  type="number"
+                  value={snapshot.topP}
+                />
+              </RowFrame>
+
+              <RowFrame
+                description="Upper token budget per generated response."
+                icon={<ArrowUpRight className="size-3.5" strokeWidth={2} />}
+                label="Max output tokens"
+              >
+                <input
+                  aria-label="Max output tokens"
+                  className="h-8 w-28 rounded-lg bg-black/5 px-2.5 text-right text-xs tabular-nums text-zinc-900 outline-hidden focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-100"
+                  id="stGenMaxTokens"
+                  max={128000}
+                  min={1024}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (Number.isFinite(v) && v > 0) actions.onChangeMaxTokens(v);
+                  }}
+                  step={1024}
+                  type="number"
+                  value={snapshot.maxTokens}
+                />
+              </RowFrame>
+            </>
+          )}
         </div>
       </section>
     </div>

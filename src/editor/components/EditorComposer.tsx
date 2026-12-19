@@ -2,6 +2,7 @@ import {
   ArrowUp,
   Blocks,
   Crosshair,
+  ExternalLink,
   Loader2,
   Pin,
   X,
@@ -18,6 +19,7 @@ import {
   type ComposerSlashCommand,
   type ComposerSnapshot,
 } from "@/editor/lib/composer-state";
+import { useMotionProfile } from "@/editor/lib/motion-presets";
 import { deriveConnectBannerCopy } from "@/editor/lib/shell-state";
 import { useAutoResizeTextarea } from "@/hooks/use-auto-resize-textarea";
 import { cn } from "@/lib/utils";
@@ -76,6 +78,7 @@ export function EditorComposer({
   actions,
   menuRequest,
 }: EditorComposerProps) {
+  const profile = useMotionProfile();
   const { textareaRef, adjustHeight } = useAutoResizeTextarea({
     minHeight: 44,
     maxHeight: 168,
@@ -249,9 +252,10 @@ export function EditorComposer({
   const innerCard = (
     <div
       className={cn(
-        "relative flex flex-col rounded-2xl bg-white ring-1 ring-black/10 transition-shadow duration-150 focus-within:ring-black/20 dark:bg-zinc-900 dark:ring-white/10 dark:focus-within:ring-white/20",
-        !showConnectShell && "shadow-[0_1px_2px_rgb(0_0_0/0.04)]",
-        isDragging && "ring-2 ring-zinc-900 dark:ring-white"
+        "relative flex flex-col rounded-2xl bg-white ring-1 ring-slate-900/12 transition-shadow duration-150 focus-within:ring-blue-950/30 dark:bg-zinc-900 dark:ring-white/10 dark:focus-within:ring-white/20",
+        !showConnectShell &&
+          "shadow-[0_2px_8px_-2px_rgb(15_23_42/0.08),0_1px_2px_rgb(15_23_42/0.04)] dark:shadow-none",
+        isDragging && "ring-2 ring-blue-950 dark:ring-white"
       )}
       data-pattern="AI-01"
       id="wsComposerBox"
@@ -499,7 +503,7 @@ export function EditorComposer({
           aria-expanded={slashMatches.length > 0}
           aria-label="Workspace chat composer"
           autoComplete="off"
-          className="w-full resize-none bg-transparent text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 outline-hidden dark:text-zinc-100 dark:placeholder:text-zinc-500"
+          className="w-full resize-none bg-transparent text-sm leading-relaxed text-slate-900 placeholder:text-slate-500 outline-hidden dark:text-zinc-100 dark:placeholder:text-zinc-500"
           id="chatInput"
           onInput={(e) => syncInputState(e.currentTarget.value)}
           onKeyDown={handleKeyDown}
@@ -576,7 +580,7 @@ export function EditorComposer({
 
           <div
             aria-label="Turn mode"
-            className="inline-flex h-7 shrink-0 items-center rounded-full bg-black/5 p-0.5 dark:bg-white/5"
+            className="inline-flex h-7 shrink-0 items-center rounded-full bg-slate-200/80 p-0.5 dark:bg-white/5"
             id="wsModeSwitch"
             role="group"
           >
@@ -586,10 +590,10 @@ export function EditorComposer({
                 <button
                   aria-pressed={active}
                   className={cn(
-                    "relative inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/50",
+                    "relative inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-medium outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-zinc-400/50",
                     active
-                      ? "text-zinc-900 dark:text-zinc-100"
-                      : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                      ? "font-semibold text-blue-950 dark:font-medium dark:text-zinc-100"
+                      : "text-slate-600 hover:text-blue-950 dark:text-zinc-400 dark:hover:text-zinc-100"
                   )}
                   id={mode === "build" ? "btnWsModeBuild" : "btnWsModePlan"}
                   key={mode}
@@ -603,9 +607,9 @@ export function EditorComposer({
                 >
                   {active && (
                     <motion.span
-                      className="absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.08)] ring-1 ring-black/5 dark:bg-zinc-800 dark:ring-white/10"
+                      className="absolute inset-0 rounded-full bg-white shadow-[0_1px_3px_rgb(15_23_42/0.12)] ring-1 ring-slate-900/10 dark:bg-zinc-800 dark:shadow-none dark:ring-white/10"
                       layoutId="ws-composer-mode-pill"
-                      transition={{ duration: 0.16, ease: EASE_OUT }}
+                      transition={profile.springGlider}
                     />
                   )}
                   <span className="relative z-10">
@@ -630,44 +634,61 @@ export function EditorComposer({
             />
           </div>
 
-          {snapshot.isGenerating && hasText && (
-            <button
-              aria-label="Queue follow-up message"
-              className="inline-flex h-8 items-center rounded-full bg-black/5 px-2.5 text-xs font-medium text-zinc-700 outline-hidden transition-colors duration-150 hover:bg-black/10 hover:text-zinc-900 focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15 dark:hover:text-white"
-              id="btnQueueMsg"
-              onClick={actions.onQueue}
-              title="Queue follow-up message (Enter)"
-              type="button"
-            >
-              Queue
-            </button>
-          )}
+          <AnimatePresence initial={false} mode="popLayout">
+            {snapshot.isGenerating && hasText && (
+              <motion.button
+                animate={{ opacity: 1, scale: 1, x: 0 }}
+                aria-label="Queue follow-up message"
+                className="inline-flex h-8 items-center rounded-full bg-slate-200/80 px-2.5 text-xs font-medium text-slate-800 outline-hidden transition-colors duration-150 hover:bg-slate-300/80 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-white/10 dark:text-zinc-200 dark:hover:bg-white/15 dark:hover:text-white dark:focus-visible:ring-zinc-400/50"
+                exit={{ opacity: 0, scale: 0.92, x: 4, transition: profile.exitFast }}
+                id="btnQueueMsg"
+                initial={{ opacity: 0, scale: 0.92, x: 4 }}
+                key="queue-btn"
+                layout={profile.reduced ? false : "position"}
+                onClick={actions.onQueue}
+                title="Queue follow-up message (Enter)"
+                transition={profile.springSnappy}
+                type="button"
+                whileTap={profile.reduced ? undefined : { scale: profile.tapScale }}
+              >
+                Queue
+              </motion.button>
+            )}
+          </AnimatePresence>
 
           {snapshot.isGenerating ? (
-            <button
+            <motion.button
               aria-label="Stop generation"
               className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.16)] outline-hidden transition-colors duration-150 hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-400/60 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
               id="btnStop"
+              layout={profile.reduced ? false : "position"}
               onClick={actions.onStop}
               title="Stop active generation (Esc)"
+              transition={profile.springMorph}
               type="button"
+              whileHover={profile.reduced ? undefined : { scale: 1.04 }}
+              whileTap={profile.reduced ? undefined : { scale: profile.tapScale }}
             >
-              <span
+              <motion.span
+                animate={{ scale: 1, opacity: 1 }}
                 aria-hidden="true"
                 className="size-2.5 rounded-[3px] bg-current"
+                initial={profile.reduced ? false : { scale: 0.65, opacity: 0.6 }}
+                transition={profile.springSnappy}
               />
-            </button>
+            </motion.button>
           ) : (
-            <button
+            <motion.button
               aria-label="Send prompt"
               className={cn(
-                "inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-zinc-400/60",
+                "inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-rose-400/60 dark:focus-visible:ring-zinc-400/60",
                 canSend
-                  ? "bg-zinc-900 text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.16)] hover:bg-zinc-800 active:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 dark:active:bg-zinc-300"
-                  : "cursor-not-allowed bg-zinc-200 text-zinc-400 dark:bg-white/10 dark:text-zinc-500"
+                  ? "bg-rose-500 text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_1px_2px_rgb(0_0_0/0.14)] hover:bg-rose-600 active:bg-rose-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 dark:active:bg-zinc-300"
+                  : "cursor-not-allowed bg-slate-200 text-slate-500 dark:bg-white/10 dark:text-zinc-500"
               )}
               disabled={!canSend}
               id="chatSend"
+              layout={profile.reduced ? false : "position"}
               onClick={actions.onSend}
               title={
                 isReadingAttachments
@@ -676,10 +697,13 @@ export function EditorComposer({
                     ? "Send prompt (Enter)"
                     : "Type a message or attach an image to send"
               }
+              transition={profile.springMorph}
               type="button"
+              whileHover={canSend && !profile.reduced ? { scale: 1.05 } : undefined}
+              whileTap={canSend && !profile.reduced ? { scale: profile.tapScale } : undefined}
             >
               <ArrowUp aria-hidden="true" className="size-4" strokeWidth={2.25} />
-            </button>
+            </motion.button>
           )}
         </div>
       </div>
@@ -703,7 +727,7 @@ export function EditorComposer({
       {/* Concentric outer shell when Connect banner is active (matches Kokonut ai-prompt banner) */}
       {showConnectShell && connectCopy ? (
         <div
-          className="flex flex-col rounded-2xl bg-black/[0.04] p-1 ring-1 ring-black/10 dark:bg-white/[0.06] dark:ring-white/10"
+          className="flex flex-col rounded-2xl bg-slate-200/85 p-1 shadow-[0_8px_24px_-12px_rgb(15_23_42/0.16)] ring-1 ring-slate-900/12 dark:bg-white/[0.06] dark:shadow-none dark:ring-white/10"
           data-composer-connect-banner="1"
         >
           <div
@@ -719,14 +743,29 @@ export function EditorComposer({
                   connectCopy.tone === "offline" ? "bg-red-500" : "bg-orange-500"
                 )}
               />
-              <span className="truncate text-xs font-medium text-zinc-700 dark:text-zinc-200">
+              <span className="truncate text-xs font-medium text-slate-800 dark:text-zinc-200">
                 {connectCopy.message}
               </span>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              {connectCopy.apiKeyUrl && (
+                <a
+                  className="inline-flex h-6 items-center gap-1 rounded-full bg-blue-950/10 px-2 text-[11px] font-medium text-blue-950 ring-1 ring-blue-950/15 outline-hidden transition-colors duration-150 hover:bg-blue-950/15 focus-visible:ring-2 focus-visible:ring-blue-500/50 dark:bg-white/10 dark:text-zinc-100 dark:ring-0 dark:hover:bg-white/15"
+                  data-composer-connect="get-key"
+                  href={connectCopy.apiKeyUrl}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                  title={`Open ${snapshot.providerName} API key page`}
+                >
+                  <span className="sm:hidden">Get key</span>
+                  <span className="hidden sm:inline">Get API key</span>
+                  <ExternalLink aria-hidden="true" className="size-2.5 opacity-80" strokeWidth={2} />
+                </a>
+              )}
+
               <button
-                className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-zinc-600 outline-hidden transition-colors duration-150 hover:bg-black/5 hover:text-zinc-900 focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-slate-700 outline-hidden transition-colors duration-150 hover:bg-slate-900/10 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
                 data-composer-connect="simulate"
                 disabled={connectBusy !== null}
                 onClick={handleConnectSimulate}
@@ -740,7 +779,7 @@ export function EditorComposer({
               </button>
 
               <button
-                className="inline-flex h-6 items-center gap-1 rounded-full bg-zinc-900 px-2.5 text-[11px] font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.16)] outline-hidden transition-colors duration-150 hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                className="inline-flex h-6 items-center gap-1 rounded-full bg-blue-950 px-2.5 text-[11px] font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.16)] outline-hidden transition-colors duration-150 hover:bg-blue-900 focus-visible:ring-2 focus-visible:ring-blue-500/50 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 dark:focus-visible:ring-zinc-400/50"
                 data-composer-connect="primary"
                 disabled={connectBusy !== null}
                 onClick={handleConnectPrimary}

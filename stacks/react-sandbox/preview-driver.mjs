@@ -12,6 +12,7 @@
 import { createNormalizedDiagnostic, SEVERITIES } from '../../core/types.mjs';
 import { SHADCN_THEME_VARS_CSS } from '../../js/modules/ui-preview-builder.mjs';
 import { buildSharedPreviewShimCode } from '../../js/modules/ui-tsx-sandbox.mjs';
+import { buildPreviewNavGuardScript } from '../../js/modules/preview-nav-guard.mjs';
 
 export const OFFLINE_PREVIEW_ASSETS = Object.freeze({
   react: '/vendor/preview-kit/react.production.min.js',
@@ -83,6 +84,7 @@ export function buildEsbuildPreviewSrcdoc({
   );
 
   const sharedShimsCode = buildSharedPreviewShimCode();
+  const navGuardCode = buildPreviewNavGuardScript({ allowAskAi: true, appOrigin: base });
   const safeTheme = theme === 'light' ? 'light' : 'dark';
 
   return `<!doctype html>
@@ -178,6 +180,8 @@ export function buildEsbuildPreviewSrcdoc({
         var reason = e && e.reason;
         reportPreviewDiagnostic('PREVIEW_UNHANDLED_REJECTION', (reason && reason.message) || String(reason || 'Unhandled promise rejection'), '<runtime>', 0, 0);
       });
+
+      ${navGuardCode}
 
       if (!window.React || !window.ReactDOM) {
         reportPreviewDiagnostic('PREVIEW_RUNTIME_MISSING', 'Local vendored React or ReactDOM failed to load.', '<runtime>', 0, 0);

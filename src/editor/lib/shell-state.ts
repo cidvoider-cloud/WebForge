@@ -12,6 +12,12 @@ export interface ProviderStatusSnapshot {
   modelsCount: number;
   isLocal: boolean;
   isSimulation: boolean;
+  requiresKey: boolean;
+  apiKeyUrl: string;
+  logoCode: string;
+  logoUrl: string;
+  logoDarkUrl: string;
+  logoPadded: boolean;
   ready: boolean;
   detail: string;
 }
@@ -68,6 +74,17 @@ export interface EditorShellSnapshot {
   consoleFilterValue: string;
 }
 
+export function isSafeHttpsUrl(url?: string): boolean {
+  const raw = String(url || "").trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function extractHost(url?: string): string {
   const raw = String(url || "").trim();
   if (!raw) return "";
@@ -79,6 +96,19 @@ function extractHost(url?: string): string {
   }
 }
 
+export interface ProviderPresetLike {
+  name?: string;
+  isLocal?: boolean;
+  baseUrl?: string;
+  requiresKey?: boolean;
+  needsKey?: boolean;
+  apiKeyUrl?: string;
+  logoCode?: string;
+  logoUrl?: string;
+  logoDarkUrl?: string;
+  logoPadded?: boolean;
+}
+
 export function deriveProviderStatusSnapshot(
   provider: {
     type?: string;
@@ -87,14 +117,18 @@ export function deriveProviderStatusSnapshot(
     baseUrl?: string;
     connected?: boolean;
     models?: Array<{ id?: string; name?: string }>;
-    preset?: { name?: string; isLocal?: boolean; baseUrl?: string; needsKey?: boolean };
+    preset?: ProviderPresetLike;
     isSimulationMode?: (() => boolean) | boolean;
   } | null | undefined,
-  presets?: Record<string, { name?: string; isLocal?: boolean; baseUrl?: string; needsKey?: boolean }>
+  presets?: Record<string, ProviderPresetLike>
 ): ProviderStatusSnapshot {
   const providerId = String(provider?.type || "openrouter");
-  const preset = provider?.preset || presets?.[providerId] || {};
+  const preset: ProviderPresetLike = provider?.preset || presets?.[providerId] || {};
   const providerName = String(preset?.name || providerId || "Provider");
+  const logoCode = String(preset?.logoCode || providerName.slice(0, 2).toUpperCase());
+  const logoUrl = String(preset?.logoUrl || "");
+  const logoDarkUrl = String(preset?.logoDarkUrl || "");
+  const logoPadded = Boolean(preset?.logoPadded);
   const isLocal = Boolean(preset?.isLocal);
   const models = Array.isArray(provider?.models) ? provider.models : [];
   const activeModelObj = models.find((m) => m?.id === provider?.model);
@@ -120,16 +154,26 @@ export function deriveProviderStatusSnapshot(
       modelsCount: models.length,
       isLocal: true,
       isSimulation: true,
+      requiresKey: false,
+      apiKeyUrl: "",
+      logoCode,
+      logoUrl,
+      logoDarkUrl,
+      logoPadded,
       ready: true,
       detail: "Running deterministic local-LLM simulation without external API calls.",
     };
   }
 
-  const needsKey = preset?.needsKey !== false && !isLocal;
+  const requiresKey = (preset?.requiresKey ?? preset?.needsKey) !== false && !isLocal;
+  const safeApiKeyUrl =
+    requiresKey && isSafeHttpsUrl(preset?.apiKeyUrl)
+      ? String(preset?.apiKeyUrl).trim()
+      : "";
   const hasKey = rawKey.length > 0;
   const connected = Boolean(provider?.connected);
 
-  if (needsKey && !hasKey) {
+  if (requiresKey && !hasKey) {
     return {
       tone: "setup",
       providerId,
@@ -142,6 +186,12 @@ export function deriveProviderStatusSnapshot(
       modelsCount: models.length,
       isLocal,
       isSimulation: false,
+      requiresKey: true,
+      apiKeyUrl: safeApiKeyUrl,
+      logoCode,
+      logoUrl,
+      logoDarkUrl,
+      logoPadded,
       ready: false,
       detail: `Add an API key for ${providerName} or activate the built-in Simulation Key.`,
     };
@@ -160,6 +210,12 @@ export function deriveProviderStatusSnapshot(
       modelsCount: models.length,
       isLocal,
       isSimulation: false,
+      requiresKey: false,
+      apiKeyUrl: "",
+      logoCode,
+      logoUrl,
+      logoDarkUrl,
+      logoPadded,
       ready: false,
       detail: endpointHost
         ? `${providerName} isn't responding at ${endpointHost}.`
@@ -179,6 +235,12 @@ export function deriveProviderStatusSnapshot(
     modelsCount: models.length,
     isLocal,
     isSimulation: false,
+    requiresKey,
+    apiKeyUrl: safeApiKeyUrl,
+    logoCode,
+    logoUrl,
+    logoDarkUrl,
+    logoPadded,
     ready: true,
     detail: models.length
       ? `${models.length} model${models.length === 1 ? "" : "s"} available.`
@@ -225,6 +287,8 @@ export interface ConnectBannerReadiness {
   providerName?: string;
   endpointUrl?: string;
   needsKey?: boolean;
+  requiresKey?: boolean;
+  apiKeyUrl?: string;
   isLocal?: boolean;
   reason?: string;
 }
@@ -234,6 +298,7 @@ export interface ConnectBannerCopy {
   message: string;
   primaryLabel: string;
   title: string;
+  apiKeyUrl: string;
 }
 
 export function deriveConnectBannerCopy(
@@ -244,21 +309,31 @@ export function deriveConnectBannerCopy(
   const host = extractHost(readiness.endpointUrl);
 
   if (isLocal) {
+    const showInlineHost = Boolean(host && host.length <= 20);
+    const defaultTitle = host
+      ? `${providerName} isn't responding at ${host}. Start your local server or use the Simulation Key.`
+      : `${providerName} isn't responding. Start your local server or use the Simulation Key.`;
     return {
       tone: "offline",
-      message: host ? `${providerName} offline (${host})` : `${providerName} offline`,
+      message: showInlineHost ? `${providerName} offline (${host})` : `${providerName} offline`,
       primaryLabel: "Retry",
-      title:
-        readiness.reason ||
-        `${providerName} isn't responding. Start your local server or use the Simulation Key.`,
+      title: readiness.reason || defaultTitle,
+      apiKeyUrl: "",
     };
   }
+
+  const wantsKey = (readiness.requiresKey ?? readiness.needsKey) !== false;
+  const apiKeyUrl =
+    wantsKey && isSafeHttpsUrl(readiness.apiKeyUrl)
+      ? String(readiness.apiKeyUrl).trim()
+      : "";
 
   return {
     tone: "setup",
     message: `Connect ${providerName} to build`,
     primaryLabel: "Connect",
     title: readiness.reason || `Add an API key for ${providerName} to run builds and edits.`,
+    apiKeyUrl,
   };
 }
 

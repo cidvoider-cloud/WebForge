@@ -77,9 +77,65 @@ export const PROVIDER_GROUPS = Object.freeze([
   { id: 'gateway', label: 'Gateways & Regional' },
 ]);
 
+const PROVIDER_DARK_LOGO_IDS = new Set([
+  'amd-gpu-cloud',
+  'anthropic',
+  'baichuan',
+  'bigmodel',
+  'cerebras',
+  'doubao',
+  'github-copilot',
+  'grok-cli',
+  'grok',
+  'huggingface',
+  'litellm',
+  'longcat-ai',
+  'minimax',
+  'mistral',
+  'moonshot',
+  'ocoolai',
+  'ollama',
+  'openai',
+  'opencode-go',
+  'openrouter',
+  'poe',
+  'qianwen',
+  'qwen-cloud',
+  'siliconflow',
+  'stepfun',
+  'vercel-ai-gateway',
+  'voyageai',
+  'xiaomi-mimo',
+]);
+
+const PROVIDER_PNG_LOGO_IDS = new Set(['tokenhub']);
+
+const PROVIDER_PADDED_LOGO_IDS = new Set([
+  'comfyui',
+  'gemini',
+  'grok-cli',
+  'openai-codex',
+  'opencode-go',
+  'unsloth-studio',
+]);
+
+export function resolveProviderLogoMeta(id) {
+  const key = String(id || '').trim();
+  if (!key || key === 'custom' || key.startsWith('custom-')) {
+    return { logoUrl: '', logoDarkUrl: '', logoPadded: false };
+  }
+  const ext = PROVIDER_PNG_LOGO_IDS.has(key) ? 'png' : 'svg';
+  return {
+    logoUrl: `/assets/providers/${key}.${ext}`,
+    logoDarkUrl: PROVIDER_DARK_LOGO_IDS.has(key) ? `/assets/providers/${key}-dark.svg` : '',
+    logoPadded: PROVIDER_PADDED_LOGO_IDS.has(key),
+  };
+}
+
 function defPreset(id, cfg) {
   const protocol = cfg.protocol || 'openai-chat';
   const protoMeta = PROVIDER_PROTOCOLS[protocol] || PROVIDER_PROTOCOLS['openai-chat'];
+  const logoMeta = resolveProviderLogoMeta(id);
   return {
     id,
     name: cfg.name,
@@ -95,11 +151,33 @@ function defPreset(id, cfg) {
     apiKeyUrl: cfg.apiKeyUrl || '',
     docsUrl: cfg.docsUrl || '',
     logoCode: cfg.logoCode || cfg.name.slice(0, 2).toUpperCase(),
+    logoUrl: cfg.logoUrl ?? logoMeta.logoUrl,
+    logoDarkUrl: cfg.logoDarkUrl ?? logoMeta.logoDarkUrl,
+    logoPadded: cfg.logoPadded ?? logoMeta.logoPadded,
     brandTone: cfg.brandTone || (cfg.group === 'local' ? 'emerald' : cfg.group === 'cloud' ? 'sky' : 'violet'),
     endpointPresets: cfg.endpointPresets || [],
+    fallbackModels: cfg.fallbackModels || [],
     defaultProxyMode: cfg.defaultProxyMode || 'auto', // auto | always | direct
     hint: cfg.hint || '',
   };
+}
+
+export function isSafeExternalUrl(urlStr) {
+  const raw = String(urlStr || '').trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function detectPlaceholderBaseUrl(urlStr) {
+  const raw = String(urlStr || '').trim();
+  if (!raw) return null;
+  const match = raw.match(/\b(YOUR_RESOURCE|PROJECT_ID|YOUR_ACCOUNT_ID|YOUR_ENDPOINT)\b|<[^>]+>|\{[^}]+\}/i);
+  return match ? match[0] : null;
 }
 
 export const PROVIDER_PRESETS = {
@@ -132,6 +210,7 @@ export const PROVIDER_PRESETS = {
     protocol: 'openai-chat',
     supportedProtocols: ['openai-chat', 'openai-responses'],
     placeholder: '',
+    docsUrl: 'https://lmstudio.ai/docs/app/api',
     logoCode: 'LM',
     brandTone: 'violet',
     endpointPresets: [
@@ -150,6 +229,7 @@ export const PROVIDER_PRESETS = {
     modelsEndpoint: '/api/tags',
     chatEndpoint: '/v1/chat/completions',
     placeholder: '',
+    docsUrl: 'https://ollama.com/library',
     logoCode: 'OL',
     brandTone: 'slate',
     endpointPresets: [
@@ -165,6 +245,7 @@ export const PROVIDER_PRESETS = {
     requiresKey: false,
     protocol: 'openai-chat',
     supportedProtocols: ['openai-chat'],
+    docsUrl: 'https://docs.unsloth.ai',
     logoCode: 'US',
     brandTone: 'emerald',
     endpointPresets: [
@@ -180,10 +261,12 @@ export const PROVIDER_PRESETS = {
     requiresKey: false,
     protocol: 'openai-chat',
     supportedProtocols: ['openai-chat', 'anthropic-messages', 'openai-responses'],
+    placeholder: 'Optional LiteLLM master key (sk-...)',
+    docsUrl: 'https://docs.litellm.ai/docs/simple_proxy',
     logoCode: 'LL',
     brandTone: 'sky',
     endpointPresets: [{ label: 'localhost:4000/v1', url: 'http://localhost:4000/v1' }],
-    hint: 'LiteLLM unified gateway proxy.',
+    hint: 'LiteLLM unified gateway proxy on port 4000.',
   }),
   omlx: defPreset('omlx', {
     name: 'oMLX',
@@ -191,9 +274,11 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'http://127.0.0.1:8000/v1',
     requiresKey: false,
     protocol: 'openai-chat',
+    docsUrl: 'https://github.com/ml-explore/mlx-lm',
     logoCode: 'MX',
     brandTone: 'teal',
     endpointPresets: [{ label: '127.0.0.1:8000/v1', url: 'http://127.0.0.1:8000/v1' }],
+    hint: 'Local Apple Silicon MLX OpenAI-compatible server on port 8000.',
   }),
   'rapid-mlx': defPreset('rapid-mlx', {
     name: 'Rapid-MLX',
@@ -201,9 +286,11 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'http://127.0.0.1:8080/v1',
     requiresKey: false,
     protocol: 'openai-chat',
+    docsUrl: 'https://github.com/ml-explore/mlx-lm',
     logoCode: 'RM',
     brandTone: 'amber',
     endpointPresets: [{ label: '127.0.0.1:8080/v1', url: 'http://127.0.0.1:8080/v1' }],
+    hint: 'Local Apple Silicon MLX inference server on port 8080.',
   }),
   gpustack: defPreset('gpustack', {
     name: 'GPUStack',
@@ -211,8 +298,14 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'http://localhost:80/v1',
     requiresKey: false,
     protocol: 'openai-chat',
+    docsUrl: 'https://docs.gpustack.ai/',
     logoCode: 'GS',
     brandTone: 'indigo',
+    endpointPresets: [
+      { label: 'localhost:80/v1', url: 'http://localhost:80/v1' },
+      { label: 'localhost:8080/v1', url: 'http://localhost:8080/v1' },
+    ],
+    hint: 'GPUStack local GPU cluster OpenAI-compatible gateway.',
   }),
   comfyui: defPreset('comfyui', {
     name: 'ComfyUI',
@@ -220,8 +313,11 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'http://127.0.0.1:8188/v1',
     requiresKey: false,
     protocol: 'openai-chat',
+    docsUrl: 'https://docs.comfy.org/',
     logoCode: 'CF',
     brandTone: 'emerald',
+    endpointPresets: [{ label: '127.0.0.1:8188/v1', url: 'http://127.0.0.1:8188/v1' }],
+    hint: 'ComfyUI is a media workflow server; enable an OpenAI-compatible chat bridge node to use /v1 chat.',
   }),
 
   // ═══════════════════════════════════════════════════════════════
@@ -236,6 +332,7 @@ export const PROVIDER_PRESETS = {
     supportedProtocols: ['openai-chat', 'openai-responses'],
     placeholder: 'sk-or-v1-...',
     apiKeyUrl: 'https://openrouter.ai/keys',
+    docsUrl: 'https://openrouter.ai/docs',
     logoCode: 'OR',
     brandTone: 'emerald',
   }),
@@ -248,9 +345,16 @@ export const PROVIDER_PRESETS = {
     supportedProtocols: ['anthropic-messages', 'openai-chat'],
     placeholder: 'sk-ant-...',
     apiKeyUrl: 'https://console.anthropic.com/settings/keys',
+    docsUrl: 'https://docs.anthropic.com/',
     logoCode: 'AN',
     brandTone: 'orange',
     defaultProxyMode: 'auto',
+    fallbackModels: [
+      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', contextLength: 200000 },
+      { id: 'claude-opus-4-20250514', name: 'Claude Opus 4', contextLength: 200000 },
+      { id: 'claude-3-7-sonnet-20250219', name: 'Claude 3.7 Sonnet', contextLength: 200000 },
+      { id: 'claude-3-5-haiku-20241022', name: 'Claude 3.5 Haiku', contextLength: 200000 },
+    ],
     hint: 'Uses Anthropic Messages API (/v1/messages) with automatic local proxy relay for browser CORS.',
   }),
   openai: defPreset('openai', {
@@ -262,6 +366,7 @@ export const PROVIDER_PRESETS = {
     supportedProtocols: ['openai-chat', 'openai-responses'],
     placeholder: 'sk-proj-...',
     apiKeyUrl: 'https://platform.openai.com/api-keys',
+    docsUrl: 'https://platform.openai.com/docs',
     logoCode: 'OA',
     brandTone: 'teal',
   }),
@@ -273,8 +378,10 @@ export const PROVIDER_PRESETS = {
     protocol: 'openai-chat',
     placeholder: 'AIza...',
     apiKeyUrl: 'https://aistudio.google.com/apikey',
+    docsUrl: 'https://ai.google.dev/gemini-api/docs/openai',
     logoCode: 'GM',
     brandTone: 'sky',
+    hint: 'Google Gemini OpenAI-compatible endpoint. Create a key in Google AI Studio.',
   }),
   deepseek: defPreset('deepseek', {
     name: 'DeepSeek',
@@ -284,6 +391,7 @@ export const PROVIDER_PRESETS = {
     protocol: 'openai-chat',
     placeholder: 'sk-...',
     apiKeyUrl: 'https://platform.deepseek.com/api_keys',
+    docsUrl: 'https://api-docs.deepseek.com/',
     logoCode: 'DS',
     brandTone: 'indigo',
   }),
@@ -296,6 +404,7 @@ export const PROVIDER_PRESETS = {
     supportedProtocols: ['openai-chat', 'openai-responses'],
     placeholder: 'xai-...',
     apiKeyUrl: 'https://console.x.ai/',
+    docsUrl: 'https://docs.x.ai/',
     logoCode: 'X',
     brandTone: 'slate',
   }),
@@ -306,6 +415,7 @@ export const PROVIDER_PRESETS = {
     requiresKey: true,
     protocol: 'openai-chat',
     apiKeyUrl: 'https://console.mistral.ai/api-keys/',
+    docsUrl: 'https://docs.mistral.ai/',
     logoCode: 'MI',
     brandTone: 'orange',
   }),
@@ -317,8 +427,17 @@ export const PROVIDER_PRESETS = {
     protocol: 'openai-chat',
     placeholder: 'pplx-...',
     apiKeyUrl: 'https://www.perplexity.ai/settings/api',
+    docsUrl: 'https://docs.perplexity.ai/',
     logoCode: 'PX',
     brandTone: 'cyan',
+    fallbackModels: [
+      { id: 'sonar-pro', name: 'Sonar Pro', contextLength: 200000 },
+      { id: 'sonar', name: 'Sonar', contextLength: 128000 },
+      { id: 'sonar-reasoning-pro', name: 'Sonar Reasoning Pro', contextLength: 128000 },
+      { id: 'sonar-reasoning', name: 'Sonar Reasoning', contextLength: 128000 },
+      { id: 'sonar-deep-research', name: 'Sonar Deep Research', contextLength: 128000 },
+    ],
+    hint: 'Perplexity Sonar API. Automatically loads curated Sonar models if /models is not exposed.',
   }),
   'claude-code': defPreset('claude-code', {
     name: 'Claude Code',
@@ -329,8 +448,14 @@ export const PROVIDER_PRESETS = {
     supportedProtocols: ['anthropic-messages', 'openai-chat'],
     placeholder: 'sk-ant-...',
     apiKeyUrl: 'https://console.anthropic.com/settings/keys',
+    docsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
     logoCode: 'CC',
     brandTone: 'orange',
+    fallbackModels: [
+      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', contextLength: 200000 },
+      { id: 'claude-opus-4-20250514', name: 'Claude Opus 4', contextLength: 200000 },
+      { id: 'claude-3-7-sonnet-20250219', name: 'Claude 3.7 Sonnet', contextLength: 200000 },
+    ],
     hint: 'Anthropic Messages compatible endpoint (also works with local Claude Code proxies or Strata).',
   }),
   'openai-codex': defPreset('openai-codex', {
@@ -342,6 +467,7 @@ export const PROVIDER_PRESETS = {
     supportedProtocols: ['openai-responses', 'openai-chat'],
     placeholder: 'sk-proj-...',
     apiKeyUrl: 'https://platform.openai.com/api-keys',
+    docsUrl: 'https://platform.openai.com/docs/api-reference/responses',
     logoCode: 'CX',
     brandTone: 'teal',
     hint: 'OpenAI Responses API (/v1/responses) for Codex & reasoning models.',
@@ -352,8 +478,10 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://api.x.ai/v1',
     requiresKey: true,
     protocol: 'openai-chat',
+    supportedProtocols: ['openai-chat', 'openai-responses'],
     placeholder: 'xai-...',
     apiKeyUrl: 'https://console.x.ai/',
+    docsUrl: 'https://docs.x.ai/',
     logoCode: 'GC',
     brandTone: 'slate',
   }),
@@ -364,8 +492,11 @@ export const PROVIDER_PRESETS = {
     requiresKey: true,
     protocol: 'openai-chat',
     supportedProtocols: ['openai-chat', 'anthropic-messages'],
+    apiKeyUrl: 'https://opencode.ai/auth',
+    docsUrl: 'https://opencode.ai/docs/zen/',
     logoCode: 'OC',
     brandTone: 'indigo',
+    hint: 'OpenCode Zen multi-model coding gateway (OpenAI & Anthropic protocols).',
   }),
   'github-copilot': defPreset('github-copilot', {
     name: 'GitHub Copilot',
@@ -373,10 +504,16 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://api.githubcopilot.com',
     requiresKey: true,
     protocol: 'openai-chat',
-    placeholder: 'ghu_... or Copilot token',
+    placeholder: 'ghp_... / github_pat_... or Copilot token',
     apiKeyUrl: 'https://github.com/settings/tokens',
+    docsUrl: 'https://docs.github.com/en/github-models',
     logoCode: 'GH',
     brandTone: 'slate',
+    endpointPresets: [
+      { label: 'GitHub Models (PAT)', url: 'https://models.github.ai/inference' },
+      { label: 'Copilot API', url: 'https://api.githubcopilot.com' },
+    ],
+    hint: 'For personal access tokens (ghp_ / github_pat_), switch to the GitHub Models preset; Copilot API requires a Copilot token.',
   }),
   'azure-openai': defPreset('azure-openai', {
     name: 'Azure OpenAI',
@@ -385,9 +522,11 @@ export const PROVIDER_PRESETS = {
     requiresKey: true,
     protocol: 'openai-chat',
     supportedProtocols: ['openai-chat', 'openai-responses'],
-    apiKeyUrl: 'https://portal.azure.com/',
+    apiKeyUrl: 'https://ai.azure.com/',
+    docsUrl: 'https://learn.microsoft.com/azure/ai-foundry/openai/how-to/switching-endpoints',
     logoCode: 'AZ',
     brandTone: 'sky',
+    hint: 'Replace YOUR_RESOURCE with your Azure AI Foundry resource name. Sends both Bearer and api-key headers.',
   }),
   vertexai: defPreset('vertexai', {
     name: 'Vertex AI',
@@ -395,9 +534,11 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://us-central1-aiplatform.googleapis.com/v1beta1/projects/PROJECT_ID/locations/us-central1/endpoints/openapi',
     requiresKey: true,
     protocol: 'openai-chat',
-    apiKeyUrl: 'https://console.cloud.google.com/vertex-ai',
+    apiKeyUrl: 'https://console.cloud.google.com/vertex-ai/studio',
+    docsUrl: 'https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/call-vertex-using-openai-library',
     logoCode: 'VX',
     brandTone: 'sky',
+    hint: 'Replace PROJECT_ID with your Google Cloud project ID and supply a Vertex AI bearer token.',
   }),
   bedrock: defPreset('bedrock', {
     name: 'AWS Bedrock',
@@ -405,9 +546,17 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
     requiresKey: true,
     protocol: 'openai-chat',
-    apiKeyUrl: 'https://console.aws.amazon.com/bedrock',
+    supportedProtocols: ['openai-chat', 'openai-responses'],
+    apiKeyUrl: 'https://console.aws.amazon.com/bedrock/home#/api-keys',
+    docsUrl: 'https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html',
     logoCode: 'AW',
     brandTone: 'teal',
+    endpointPresets: [
+      { label: 'Runtime (us-east-1)', url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1' },
+      { label: 'Mantle (us-east-1)', url: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1' },
+      { label: 'Runtime (us-west-2)', url: 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1' },
+    ],
+    hint: 'Use Amazon Bedrock API keys (Bearer token) with Bedrock Runtime or Mantle OpenAI-compatible endpoints.',
   }),
   nvidia: defPreset('nvidia', {
     name: 'Nvidia',
@@ -416,7 +565,8 @@ export const PROVIDER_PRESETS = {
     requiresKey: true,
     protocol: 'openai-chat',
     placeholder: 'nvapi-...',
-    apiKeyUrl: 'https://build.nvidia.com/',
+    apiKeyUrl: 'https://build.nvidia.com/settings/api-keys',
+    docsUrl: 'https://docs.api.nvidia.com/nim/',
     logoCode: 'NV',
     brandTone: 'emerald',
   }),
@@ -427,7 +577,8 @@ export const PROVIDER_PRESETS = {
     requiresKey: true,
     protocol: 'openai-chat',
     placeholder: 'csk-...',
-    apiKeyUrl: 'https://cloud.cerebras.ai/',
+    apiKeyUrl: 'https://cloud.cerebras.ai/platform',
+    docsUrl: 'https://inference-docs.cerebras.ai/',
     logoCode: 'CB',
     brandTone: 'orange',
   }),
@@ -439,6 +590,7 @@ export const PROVIDER_PRESETS = {
     protocol: 'openai-chat',
     placeholder: 'hf_...',
     apiKeyUrl: 'https://huggingface.co/settings/tokens',
+    docsUrl: 'https://huggingface.co/docs/inference-providers/',
     logoCode: 'HF',
     brandTone: 'amber',
   }),
@@ -448,18 +600,23 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://ai-gateway.vercel.sh/v1',
     requiresKey: true,
     protocol: 'openai-chat',
+    placeholder: 'vck_...',
     apiKeyUrl: 'https://vercel.com/dashboard',
+    docsUrl: 'https://vercel.com/docs/ai-gateway',
     logoCode: 'VC',
     brandTone: 'slate',
   }),
   'amd-gpu-cloud': defPreset('amd-gpu-cloud', {
     name: 'AMD GPU Cloud',
     group: 'cloud',
-    baseUrl: 'https://api.amd.com/v1',
+    baseUrl: 'https://developer.amd.com.cn/radeon/api/v1',
     requiresKey: true,
     protocol: 'openai-chat',
+    apiKeyUrl: 'https://devcloud.amd.com/',
+    docsUrl: 'https://www.amd.com/en/developer/resources/cloud-access/amd-developer-cloud.html',
     logoCode: 'AM',
     brandTone: 'rose',
+    hint: 'AMD Developer / Radeon Cloud OpenAI-compatible inference endpoint.',
   }),
   voyageai: defPreset('voyageai', {
     name: 'Voyage AI',
@@ -467,9 +624,12 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://api.voyageai.com/v1',
     requiresKey: true,
     protocol: 'openai-chat',
-    apiKeyUrl: 'https://dash.voyageai.com/',
+    placeholder: 'pa-...',
+    apiKeyUrl: 'https://dash.voyageai.com/api-keys',
+    docsUrl: 'https://docs.voyageai.com/',
     logoCode: 'VY',
     brandTone: 'slate',
+    hint: 'Voyage AI focuses on embeddings & reranking APIs rather than chat completions; use a chat provider for site generation.',
   }),
   jina: defPreset('jina', {
     name: 'Jina',
@@ -477,9 +637,15 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://deepsearch.jina.ai/v1',
     requiresKey: true,
     protocol: 'openai-chat',
-    apiKeyUrl: 'https://jina.ai/',
+    placeholder: 'jina_...',
+    apiKeyUrl: 'https://jina.ai/api-dashboard/key-manager',
+    docsUrl: 'https://jina.ai/deepsearch',
     logoCode: 'JN',
     brandTone: 'teal',
+    fallbackModels: [
+      { id: 'jina-deepsearch-v1', name: 'Jina DeepSearch v1', contextLength: 128000 },
+    ],
+    hint: 'Jina DeepSearch OpenAI-compatible chat endpoint. Automatically registers jina-deepsearch-v1 when /models is omitted.',
   }),
   poe: defPreset('poe', {
     name: 'Poe',
@@ -487,7 +653,9 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://api.poe.com/v1',
     requiresKey: true,
     protocol: 'openai-chat',
-    apiKeyUrl: 'https://poe.com/api_key',
+    supportedProtocols: ['openai-chat', 'anthropic-messages'],
+    apiKeyUrl: 'https://poe.com/api/keys',
+    docsUrl: 'https://creator.poe.com/docs/external-applications/openai-compatible-api',
     logoCode: 'PO',
     brandTone: 'violet',
   }),
@@ -500,6 +668,10 @@ export const PROVIDER_PRESETS = {
     group: 'gateway',
     baseUrl: 'https://api.siliconflow.cn/v1',
     apiKeyUrl: 'https://cloud.siliconflow.cn/account/ak',
+    endpointPresets: [
+      { label: 'China (siliconflow.cn)', url: 'https://api.siliconflow.cn/v1' },
+      { label: 'Global (siliconflow.com)', url: 'https://api.siliconflow.com/v1' },
+    ],
     logoCode: 'SF',
     brandTone: 'violet',
   }),
@@ -507,6 +679,7 @@ export const PROVIDER_PRESETS = {
     name: 'AiHubMix',
     group: 'gateway',
     baseUrl: 'https://aihubmix.com/v1',
+    supportedProtocols: ['openai-chat', 'anthropic-messages', 'openai-responses'],
     apiKeyUrl: 'https://aihubmix.com/token',
     logoCode: 'AH',
     brandTone: 'sky',
@@ -516,6 +689,10 @@ export const PROVIDER_PRESETS = {
     group: 'gateway',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     apiKeyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    endpointPresets: [
+      { label: 'BigModel CN', url: 'https://open.bigmodel.cn/api/paas/v4' },
+      { label: 'Z.AI Global', url: 'https://api.z.ai/api/paas/v4' },
+    ],
     logoCode: 'BM',
     brandTone: 'indigo',
   }),
@@ -524,6 +701,10 @@ export const PROVIDER_PRESETS = {
     group: 'gateway',
     baseUrl: 'https://api.moonshot.cn/v1',
     apiKeyUrl: 'https://platform.moonshot.cn/console/api-keys',
+    endpointPresets: [
+      { label: 'Moonshot CN', url: 'https://api.moonshot.cn/v1' },
+      { label: 'Moonshot Global', url: 'https://api.moonshot.ai/v1' },
+    ],
     logoCode: 'MS',
     brandTone: 'slate',
   }),
@@ -531,7 +712,8 @@ export const PROVIDER_PRESETS = {
     name: 'Qwen Cloud',
     group: 'gateway',
     baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-    apiKeyUrl: 'https://dashscope.console.aliyun.com/apiKey',
+    apiKeyUrl: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
+    docsUrl: 'https://www.alibabacloud.com/help/en/model-studio/',
     logoCode: 'QW',
     brandTone: 'violet',
   }),
@@ -547,23 +729,29 @@ export const PROVIDER_PRESETS = {
     name: 'Doubao (Volcengine)',
     group: 'gateway',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    apiKeyUrl: 'https://console.volcengine.com/ark',
+    apiKeyUrl: 'https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey',
     logoCode: 'DB',
     brandTone: 'sky',
   }),
   minimax: defPreset('minimax', {
     name: 'MiniMax CN',
     group: 'gateway',
-    baseUrl: 'https://api.minimax.chat/v1',
-    apiKeyUrl: 'https://platform.minimaxi.com/',
+    baseUrl: 'https://api.minimaxi.com/v1',
+    supportedProtocols: ['openai-chat', 'anthropic-messages'],
+    apiKeyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+    endpointPresets: [
+      { label: 'China (minimaxi.com)', url: 'https://api.minimaxi.com/v1' },
+      { label: 'Global (minimax.io)', url: 'https://api.minimax.io/v1' },
+    ],
     logoCode: 'MM',
     brandTone: 'rose',
+    hint: 'Supports China (api.minimaxi.com) and Global (api.minimax.io) OpenAI-compatible endpoints.',
   }),
   stepfun: defPreset('stepfun', {
     name: 'StepFun',
     group: 'gateway',
     baseUrl: 'https://api.stepfun.com/v1',
-    apiKeyUrl: 'https://platform.stepfun.com/',
+    apiKeyUrl: 'https://platform.stepfun.com/interface-key',
     logoCode: 'STF',
     brandTone: 'sky',
   }),
@@ -579,7 +767,8 @@ export const PROVIDER_PRESETS = {
     name: 'Baidu Cloud',
     group: 'gateway',
     baseUrl: 'https://qianfan.baidubce.com/v2',
-    apiKeyUrl: 'https://console.bce.baidu.com/qianfan',
+    placeholder: 'bce-v3/...',
+    apiKeyUrl: 'https://console.bce.baidu.com/iam/#/iam/apikey/list',
     logoCode: 'BD',
     brandTone: 'sky',
   }),
@@ -595,6 +784,11 @@ export const PROVIDER_PRESETS = {
     name: 'DMXAPI',
     group: 'gateway',
     baseUrl: 'https://www.dmxapi.cn/v1',
+    apiKeyUrl: 'https://www.dmxapi.cn/token',
+    endpointPresets: [
+      { label: 'China (dmxapi.cn)', url: 'https://www.dmxapi.cn/v1' },
+      { label: 'Global (dmxapi.com)', url: 'https://www.dmxapi.com/v1' },
+    ],
     logoCode: 'DX',
     brandTone: 'rose',
   }),
@@ -602,7 +796,7 @@ export const PROVIDER_PRESETS = {
     name: '302.AI',
     group: 'gateway',
     baseUrl: 'https://api.302.ai/v1',
-    apiKeyUrl: 'https://302.ai/',
+    apiKeyUrl: 'https://dash.302.ai/apis/markets',
     logoCode: '302',
     brandTone: 'violet',
   }),
@@ -610,13 +804,16 @@ export const PROVIDER_PRESETS = {
     name: 'New API',
     group: 'gateway',
     baseUrl: 'https://api.newapi.pro/v1',
+    apiKeyUrl: 'https://docs.newapi.pro/',
     logoCode: 'NA',
     brandTone: 'cyan',
+    hint: 'Self-hosted or managed New API / One API gateway. Enter your server URL and token.',
   }),
   cherryin: defPreset('cherryin', {
     name: 'CherryIN',
     group: 'gateway',
     baseUrl: 'https://open.cherryin.ai/v1',
+    apiKeyUrl: 'https://open.cherryin.ai/console/token',
     logoCode: 'IN',
     brandTone: 'rose',
   }),
@@ -624,6 +821,7 @@ export const PROVIDER_PRESETS = {
     name: 'ocoolAI',
     group: 'gateway',
     baseUrl: 'https://api.ocoolai.com/v1',
+    apiKeyUrl: 'https://one.ocoolai.com/token',
     logoCode: 'OCL',
     brandTone: 'slate',
   }),
@@ -631,6 +829,7 @@ export const PROVIDER_PRESETS = {
     name: 'Alaya NeW',
     group: 'gateway',
     baseUrl: 'https://deepseek.alayanew.com/v1',
+    apiKeyUrl: 'https://www.alayanew.com/',
     logoCode: 'AL',
     brandTone: 'amber',
   }),
@@ -638,6 +837,7 @@ export const PROVIDER_PRESETS = {
     name: 'AiOnly',
     group: 'gateway',
     baseUrl: 'https://api.aiionly.com/v1',
+    apiKeyUrl: 'https://www.aiionly.com/',
     logoCode: 'AO',
     brandTone: 'sky',
   }),
@@ -645,6 +845,7 @@ export const PROVIDER_PRESETS = {
     name: 'BurnCloud',
     group: 'gateway',
     baseUrl: 'https://ai.burncloud.com/v1',
+    apiKeyUrl: 'https://ai.burncloud.com/token',
     logoCode: 'BR',
     brandTone: 'orange',
   }),
@@ -652,6 +853,8 @@ export const PROVIDER_PRESETS = {
     name: 'LANYUN',
     group: 'gateway',
     baseUrl: 'https://maas-api.lanyun.net/v1',
+    supportedProtocols: ['openai-chat', 'anthropic-messages'],
+    apiKeyUrl: 'https://console.lanyun.net/',
     logoCode: 'LY',
     brandTone: 'sky',
   }),
@@ -659,6 +862,7 @@ export const PROVIDER_PRESETS = {
     name: 'PH8',
     group: 'gateway',
     baseUrl: 'https://ph8.co/openai/v1',
+    apiKeyUrl: 'https://ph8.co/',
     logoCode: 'PH8',
     brandTone: 'emerald',
   }),
@@ -666,6 +870,7 @@ export const PROVIDER_PRESETS = {
     name: 'SophNet',
     group: 'gateway',
     baseUrl: 'https://www.sophnet.com/api/open-apis/v1',
+    apiKeyUrl: 'https://www.sophnet.com/#/panel/key',
     logoCode: 'SN',
     brandTone: 'violet',
   }),
@@ -673,6 +878,7 @@ export const PROVIDER_PRESETS = {
     name: 'PPIO',
     group: 'gateway',
     baseUrl: 'https://api.ppinfra.com/v3/openai',
+    apiKeyUrl: 'https://ppio.com/settings/key-management',
     logoCode: 'PP',
     brandTone: 'indigo',
   }),
@@ -680,20 +886,23 @@ export const PROVIDER_PRESETS = {
     name: 'Qiniu AI',
     group: 'gateway',
     baseUrl: 'https://api.qnaigc.com/v1',
+    apiKeyUrl: 'https://portal.qiniu.com/ai-inference/api-key',
     logoCode: 'QN',
     brandTone: 'cyan',
   }),
   tokendance: defPreset('tokendance', {
     name: 'TokenDance',
     group: 'gateway',
-    baseUrl: 'https://api.tokendance.ai/v1',
+    baseUrl: 'https://tokendance.space/gateway/v1',
+    apiKeyUrl: 'https://tokendance.space',
     logoCode: 'TD',
     brandTone: 'slate',
   }),
   tokenhub: defPreset('tokenhub', {
     name: 'TokenHub',
     group: 'gateway',
-    baseUrl: 'https://api.tokenhub.ai/v1',
+    baseUrl: 'https://api.tokenhub.com/v1',
+    apiKeyUrl: 'https://console.cloud.tencent.com/',
     logoCode: 'TH',
     brandTone: 'sky',
   }),
@@ -701,6 +910,7 @@ export const PROVIDER_PRESETS = {
     name: 'State Cloud Xirang',
     group: 'gateway',
     baseUrl: 'https://wishub-x1.ctyun.cn/v1',
+    apiKeyUrl: 'https://huiju.ctyun.cn/',
     logoCode: 'XR',
     brandTone: 'rose',
   }),
@@ -708,6 +918,12 @@ export const PROVIDER_PRESETS = {
     name: 'LongCat AI',
     group: 'gateway',
     baseUrl: 'https://api.longcat.chat/openai/v1',
+    supportedProtocols: ['openai-chat', 'anthropic-messages'],
+    apiKeyUrl: 'https://longcat.chat/platform/api_keys',
+    endpointPresets: [
+      { label: 'OpenAI (/openai/v1)', url: 'https://api.longcat.chat/openai/v1' },
+      { label: 'Anthropic (/anthropic)', url: 'https://api.longcat.chat/anthropic' },
+    ],
     logoCode: 'LC',
     brandTone: 'emerald',
   }),
@@ -715,6 +931,12 @@ export const PROVIDER_PRESETS = {
     name: 'Xiaomi MiMo',
     group: 'gateway',
     baseUrl: 'https://api.xiaomimimo.com/v1',
+    supportedProtocols: ['openai-chat', 'anthropic-messages'],
+    apiKeyUrl: 'https://platform.xiaomimimo.com/#/console/api-keys',
+    endpointPresets: [
+      { label: 'OpenAI (/v1)', url: 'https://api.xiaomimimo.com/v1' },
+      { label: 'Anthropic (/anthropic)', url: 'https://api.xiaomimimo.com/anthropic' },
+    ],
     logoCode: 'XM',
     brandTone: 'slate',
   }),
@@ -725,8 +947,8 @@ export const PROVIDER_PRESETS = {
     requiresKey: false,
     protocol: 'openai-chat',
     supportedProtocols: ['openai-chat', 'anthropic-messages', 'openai-responses'],
-    modelsEndpoint: '/v1/models',
-    chatEndpoint: '/v1/chat/completions',
+    modelsEndpoint: '/models',
+    chatEndpoint: '/chat/completions',
     placeholder: 'sk-...',
     logoCode: 'API',
     brandTone: 'slate',
@@ -736,12 +958,22 @@ export const PROVIDER_PRESETS = {
 export function inferModelCapabilities(model = {}) {
   const id = String(model.id || model.name || '').toLowerCase();
   const explicit = model.capabilities || {};
+  const arch = model.architecture || {};
+  const inputModalities = Array.isArray(arch.input_modalities)
+    ? arch.input_modalities.map((m) => String(m || '').toLowerCase())
+    : [];
+  const modalityStr = String(arch.modality || '').toLowerCase();
+  const archHasImage =
+    inputModalities.includes('image') ||
+    inputModalities.includes('vision') ||
+    modalityStr.includes('image');
+
   const vision = typeof explicit.vision === 'boolean'
     ? explicit.vision
-    : /vision|vl\b|4o|gpt-4\.1|gpt-5|claude-3|claude-4|sonnet|opus|gemini|pixtral|llava|qwen.*vl|minicpm-v|internvl|grok-2-vision/.test(id);
+    : archHasImage || /vision|vl\b|4o|gpt-4\.1|gpt-5|claude-3|claude-4|sonnet|opus|gemini|pixtral|llava|qwen.*vl|minicpm-v|internvl|grok-2-vision/.test(id);
   const reasoning = typeof explicit.reasoning === 'boolean'
     ? explicit.reasoning
-    : /\bo1\b|\bo3\b|\bo4\b|deepseek-r1|qwq|thinking|reason|r1\b|claude-3\.7|claude-4|gemini-2\.5|gemini-3|grok-3-mini/.test(id);
+    : /\bo1\b|\bo3\b|\bo4\b|deepseek-r1|deepseek-v3|qwq|qwen3|qwen4|glm-4\.[56]|glm-z1|kimi-k2|thinking|reason|r1\b|claude-3\.7|claude-4|gemini-2\.5|gemini-3|grok-3-mini/.test(id);
   const tools = typeof explicit.tools === 'boolean'
     ? explicit.tools
     : !/embed|whisper|tts|dall-e|moderation|rerank/.test(id);
@@ -934,6 +1166,7 @@ export class AIProvider {
     this.baseUrl = '';
     this.model = '';
     this.models = [];
+    this.overrideSampling = false;
     this.temperature = 0.7;
     this.maxTokens = 16384;
     this.topP = 0.95;
@@ -1053,22 +1286,30 @@ export class AIProvider {
     }
 
     const cleanKey = String(apiKey || '').trim();
+    const effUrl = this._effectiveUrlFor(providerId);
     if (protocol === 'anthropic-messages') {
       if (cleanKey) h['x-api-key'] = cleanKey;
       h['anthropic-version'] = '2023-06-01';
       // Only send anthropic-dangerous-direct-browser-access to official Anthropic cloud;
       // local/tunneled servers like Strata reject unknown headers during CORS preflight.
-      const effUrl = this._effectiveUrlFor(providerId);
       if (providerId === 'anthropic' || /api\.anthropic\.com/i.test(effUrl)) {
         h['anthropic-dangerous-direct-browser-access'] = 'true';
       }
     } else if (cleanKey) {
       h['Authorization'] = `Bearer ${cleanKey}`;
+      if (providerId === 'azure-openai' || /\.openai\.azure\.com/i.test(effUrl)) {
+        h['api-key'] = cleanKey;
+      }
     }
 
     if (providerId === 'openrouter') {
       h['HTTP-Referer'] = typeof location !== 'undefined' ? location.href : 'http://localhost:3000/';
       h['X-Title'] = 'WebForge Studio';
+    }
+
+    if (providerId === 'github-copilot' && /api\.githubcopilot\.com/i.test(effUrl)) {
+      h['Editor-Version'] = 'vscode/1.99.0';
+      h['Copilot-Integration-Id'] = 'vscode-chat';
     }
 
     if (cfg?.customHeaders && typeof cfg.customHeaders === 'object') {
@@ -1143,6 +1384,9 @@ export class AIProvider {
         endpointPresets: cfg.endpointPresets || preset?.endpointPresets || [],
         hint: cfg.hint || preset?.hint || '',
         brandTone: cfg.brandTone || preset?.brandTone || 'slate',
+        logoUrl: preset?.logoUrl || cfg.logoUrl || '',
+        logoDarkUrl: preset?.logoDarkUrl || cfg.logoDarkUrl || '',
+        logoPadded: Boolean(preset?.logoPadded ?? cfg.logoPadded),
         configured: Boolean(cfg.enabled && configured),
       };
     });
@@ -1190,14 +1434,22 @@ export class AIProvider {
   activateProvider(providerId) {
     const cfg = this.providerConfigs[providerId];
     if (!cfg) return;
+    cfg.enabled = true;
     this.type = providerId;
+    this.defaultBuildProviderId = providerId;
     this.apiKey = cfg.apiKey || '';
     this.baseUrl = cfg.baseUrl || '';
     this.models = Array.isArray(cfg.models) ? cfg.models : [];
-    this.connected = Boolean(cfg.lastCheck?.ok);
+    this.connected = Boolean(cfg.lastCheck?.ok || isSimulationKey(this.apiKey));
     if (this.models.length && !this.models.some((m) => m.id === this.model)) {
       this.model = this.models[0].id;
       this.roleModels.build = this.model;
+    } else if (this.model) {
+      this.roleModels.build = this.model;
+    }
+    const activeMeta = this.models.find((m) => m.id === this.model);
+    if (activeMeta?.contextLength) {
+      this.contextWindow = activeMeta.contextLength;
     }
     this.save();
   }
@@ -1282,6 +1534,45 @@ export class AIProvider {
     return entry;
   }
 
+  getModelDisplayName(modelId = this.model, providerId = this.type) {
+    const targetId = String(modelId || '').trim();
+    if (!targetId) return '';
+    const cfg = this.providerConfigs[providerId];
+    let meta = (cfg?.models || []).find((m) => m.id === targetId)
+      || (this.models || []).find((m) => m.id === targetId);
+    if (!meta) {
+      for (const pCfg of Object.values(this.providerConfigs)) {
+        const hit = (pCfg?.models || []).find((m) => m.id === targetId);
+        if (hit) {
+          meta = hit;
+          break;
+        }
+      }
+    }
+    return String(meta?.name || targetId);
+  }
+
+  getModelCapabilities(modelId = this.model, providerId = this.type) {
+    const targetId = String(modelId || '').trim();
+    const cfg = this.providerConfigs[providerId];
+    const meta = (cfg?.models || []).find((m) => m.id === targetId)
+      || (this.models || []).find((m) => m.id === targetId);
+    return meta?.capabilities ? { ...inferModelCapabilities(meta), ...meta.capabilities } : inferModelCapabilities({ id: targetId });
+  }
+
+  _markActiveModelReasoningCapable(modelId = this.model, providerId = this.type) {
+    const cfg = this.providerConfigs[providerId];
+    const item = (cfg?.models || []).find((m) => m.id === modelId);
+    if (!item) return;
+    const caps = item.capabilities || inferModelCapabilities(item);
+    if (caps.reasoning === true) return;
+    item.capabilities = { ...caps, reasoning: true };
+    if (providerId === this.type) {
+      this.models = cfg.models;
+    }
+    this.save();
+  }
+
   updateModelSettings(providerId, modelId, patch = {}) {
     const cfg = this.providerConfigs[providerId];
     if (!cfg) return null;
@@ -1294,6 +1585,7 @@ export class AIProvider {
     if (patch.capabilities && typeof patch.capabilities === 'object') {
       item.capabilities = { ...inferModelCapabilities(item), ...patch.capabilities };
     }
+    item.userEdited = true;
     if (providerId === this.type && this.model === modelId && item.contextLength) {
       this.contextWindow = item.contextLength;
     }
@@ -1418,6 +1710,7 @@ export class AIProvider {
     apiKey,
     baseUrl,
     model,
+    overrideSampling,
     temperature,
     maxTokens,
     topP,
@@ -1464,6 +1757,9 @@ export class AIProvider {
         if (typeof roleModels[k] === 'string') this.roleModels[k] = roleModels[k];
       }
       if (this.roleModels.build) this.model = this.roleModels.build;
+    }
+    if (overrideSampling !== undefined) {
+      this.overrideSampling = Boolean(overrideSampling);
     }
     if (temperature !== undefined && Number.isFinite(Number(temperature))) {
       this.temperature = Math.max(0, Math.min(2, Number(temperature)));
@@ -1562,6 +1858,15 @@ export class AIProvider {
     const base = this._effectiveUrlFor(providerId);
     if (!base) throw new Error('Enter an API host URL first.');
 
+    const placeholderToken = detectPlaceholderBaseUrl(base);
+    if (placeholderToken) {
+      throw new Error(`Replace "${placeholderToken}" in the ${preset.name || providerId} API host URL with your actual value before checking.`);
+    }
+
+    if (cfg.requiresKey && !String(activeKey || '').trim()) {
+      throw new Error(`Enter an API key for ${preset.name || providerId} first, or click Get API key to create one.`);
+    }
+
     const protocol = cfg.protocol || preset.protocol || 'openai-chat';
     const url = resolveProviderEndpoint(base, protocol, 'models', preset.modelsEndpoint, providerId);
 
@@ -1574,14 +1879,14 @@ export class AIProvider {
         url,
         {
           method: 'GET',
-          headers: this._buildHeadersFor(providerId, cfg.apiKey, protocol, { method: 'GET' }),
+          headers: this._buildHeadersFor(providerId, activeKey, protocol, { method: 'GET' }),
           signal: ctrl.signal,
         },
         { providerId, fetchImpl }
       );
     } catch (err) {
       if (err?.name === 'AbortError') {
-        throw new Error(`Timed out reaching ${base}. Verify Strata is running and the tunnel/URL is reachable.`);
+        throw new Error(`Timed out reaching ${base}. Verify ${preset.name || 'the server'} is running and the URL is reachable.`);
       }
       throw new Error(this._formatConnectionError(err, providerId));
     } finally {
@@ -1589,71 +1894,103 @@ export class AIProvider {
     }
 
     const latencyMs = Math.max(1, Date.now() - t0);
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(formatProviderHttpError(res.status, errText, { providerId, url }));
-    }
-
-    const data = await res.json();
+    const fallbackList = Array.isArray(preset.fallbackModels) ? preset.fallbackModels : [];
     let parsed = [];
+    let usedFallbackCatalog = false;
 
-    if (protocol === 'ollama') {
-      parsed = (data.models || []).map((m) => ({
-        id: m.name,
-        name: m.name,
-        free: false,
-        contextLength: 32768,
-        capabilities: inferModelCapabilities({ id: m.name, name: m.name }),
-      }));
-    } else if (providerId === 'openrouter') {
-      parsed = (data.data || [])
-        .filter((m) => !!m.id)
-        .map((m) => {
-          const promptPrice = m.pricing?.prompt;
-          const completionPrice = m.pricing?.completion;
-          const freeByPrice =
-            (promptPrice === '0' || promptPrice === 0) &&
-            (completionPrice === '0' || completionPrice === 0);
-          const free = m.id.includes(':free') || freeByPrice;
-          const modality = String(m.architecture?.modality || '').toLowerCase();
-          const caps = inferModelCapabilities({
-            id: m.id,
-            name: m.name || m.id,
-            capabilities: modality.includes('image') ? { vision: true } : undefined,
-          });
-          return {
-            id: m.id,
-            name: m.name || m.id,
-            free,
-            contextLength: m.context_length || 32768,
-            capabilities: caps,
-          };
-        })
-        .sort((a, b) => {
-          if (a.free !== b.free) return a.free ? -1 : 1;
-          return a.name.localeCompare(b.name);
-        });
+    if (!res.ok) {
+      if ((res.status === 404 || res.status === 405) && fallbackList.length > 0) {
+        usedFallbackCatalog = true;
+        parsed = fallbackList.map((m) => ({
+          id: m.id,
+          name: m.name || m.id,
+          free: false,
+          contextLength: m.contextLength || 128000,
+          capabilities: inferModelCapabilities({ id: m.id, name: m.name || m.id }),
+        }));
+      } else {
+        const errText = await res.text().catch(() => '');
+        throw new Error(formatProviderHttpError(res.status, errText, { providerId, url }));
+      }
     } else {
-      const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
-      parsed = rawList
-        .filter((m) => Boolean(m?.id || m?.name))
-        .map((m) => {
-          const id = m.id || m.name;
-          const displayName = m.display_name || m.name || id;
-          return {
-            id,
-            name: displayName,
-            free: false,
-            contextLength: m.context_length || m.max_context_length || 32768,
-            capabilities: inferModelCapabilities({ id, name: displayName }),
-          };
-        });
+      const data = await res.json();
+
+      if (protocol === 'ollama') {
+        parsed = (data.models || []).map((m) => ({
+          id: m.name,
+          name: m.name,
+          free: false,
+          contextLength: 32768,
+          capabilities: inferModelCapabilities({ id: m.name, name: m.name }),
+        }));
+      } else if (providerId === 'openrouter') {
+        parsed = (data.data || [])
+          .filter((m) => !!m.id)
+          .map((m) => {
+            const promptPrice = m.pricing?.prompt;
+            const completionPrice = m.pricing?.completion;
+            const freeByPrice =
+              (promptPrice === '0' || promptPrice === 0) &&
+              (completionPrice === '0' || completionPrice === 0);
+            const free = m.id.includes(':free') || freeByPrice;
+            const caps = inferModelCapabilities({
+              id: m.id,
+              name: m.name || m.id,
+              architecture: m.architecture,
+            });
+            return {
+              id: m.id,
+              name: m.name || m.id,
+              free,
+              contextLength: m.context_length || 32768,
+              capabilities: caps,
+            };
+          })
+          .sort((a, b) => {
+            if (a.free !== b.free) return a.free ? -1 : 1;
+            return a.name.localeCompare(b.name);
+          });
+      } else {
+        const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+        parsed = rawList
+          .filter((m) => Boolean(m?.id || m?.name))
+          .map((m) => {
+            const id = m.id || m.name;
+            const rawDisplay = m.meta?.label || m.display_name || m.name || id;
+            const displayName = providerId === 'gemini' ? String(rawDisplay).replace(/^models\//, '') : rawDisplay;
+            return {
+              id,
+              name: displayName,
+              free: false,
+              contextLength: m.context_length || m.max_context_length || 32768,
+              capabilities: inferModelCapabilities({
+                id,
+                name: displayName,
+                architecture: m.architecture,
+              }),
+            };
+          });
+      }
     }
 
-    // Preserve any user-added manual models
-    const manualModels = (cfg.models || []).filter((m) => m.manual && !parsed.some((p) => p.id === m.id));
-    cfg.models = [...manualModels, ...parsed];
-    cfg.lastCheck = { ok: true, count: cfg.models.length, latencyMs, ts: Date.now() };
+    // Preserve user-edited metadata on synced models as well as manual models
+    const prevById = new Map((cfg.models || []).map((m) => [m.id, m]));
+    const mergedParsed = parsed.map((p) => {
+      const prev = prevById.get(p.id);
+      if (prev && prev.userEdited) {
+        return {
+          ...p,
+          name: prev.name || p.name,
+          contextLength: prev.contextLength || p.contextLength,
+          capabilities: prev.capabilities ? { ...p.capabilities, ...prev.capabilities } : p.capabilities,
+          userEdited: true,
+        };
+      }
+      return p;
+    });
+    const manualModels = (cfg.models || []).filter((m) => m.manual && !mergedParsed.some((p) => p.id === m.id));
+    cfg.models = [...manualModels, ...mergedParsed];
+    cfg.lastCheck = { ok: true, count: cfg.models.length, latencyMs, ts: Date.now(), fallbackCatalog: usedFallbackCatalog };
     cfg.enabled = true;
 
     if (providerId === this.type) {
@@ -1707,9 +2044,48 @@ export class AIProvider {
     const base = this.effectiveBaseUrl;
     const url = resolveProviderEndpoint(base, protocol, 'chat', this.preset.chatEndpoint, this.type);
     const headers = this._buildHeadersFor(this.type, this.apiKey, protocol, { method: 'POST' });
+    const sendSampling = opts.overrideSampling !== undefined
+      ? Boolean(opts.overrideSampling)
+      : Boolean(this.overrideSampling);
+    const effort = this.disableThinking ? 'off' : String(this.thinkingBudget || 'auto');
+    const rawTools = Array.isArray(opts.tools) && opts.tools.length > 0 ? opts.tools : null;
 
     if (protocol === 'anthropic-messages') {
-      const anthropicMsgs = [...history, { role: 'user', content: userPromptContent }].map((m) => {
+      const allMsgs = userPromptContent !== undefined && userPromptContent !== null
+        ? [...history, { role: 'user', content: userPromptContent }]
+        : [...history];
+      const anthropicMsgs = allMsgs.map((m) => {
+        if (m.role === 'tool') {
+          return {
+            role: 'user',
+            content: [{
+              type: 'tool_result',
+              tool_use_id: m.tool_call_id || m.id || 'tool_call',
+              content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''),
+            }],
+          };
+        }
+        if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+          const blocks = [];
+          if (m.content) blocks.push({ type: 'text', text: String(m.content) });
+          for (const tc of m.tool_calls) {
+            let inputObj = {};
+            try {
+              inputObj = typeof tc.function?.arguments === 'string'
+                ? JSON.parse(tc.function.arguments || '{}')
+                : (tc.function?.arguments || {});
+            } catch {
+              inputObj = {};
+            }
+            blocks.push({
+              type: 'tool_use',
+              id: tc.id || `call_${Date.now()}`,
+              name: tc.function?.name || 'tool',
+              input: inputObj,
+            });
+          }
+          return { role: 'assistant', content: blocks };
+        }
         if (Array.isArray(m.content)) {
           const blocks = m.content.map((part) => {
             if (part?.type === 'image_url' && part.image_url?.url) {
@@ -1728,61 +2104,99 @@ export class AIProvider {
         return { role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') };
       });
 
-      return {
-        protocol,
-        url,
-        headers,
-        body: {
-          model,
-          system: systemPrompt,
-          messages: anthropicMsgs,
-          max_tokens: this.maxTokens,
-          temperature: this.temperature,
-          stream: true,
-        },
+      const body = {
+        model,
+        system: systemPrompt,
+        messages: anthropicMsgs,
+        max_tokens: opts.maxTokens || this.maxTokens || 8192,
+        stream: true,
       };
+      const thinkingBudgets = { low: 1024, medium: 4096, high: 12000, xhigh: 24000 };
+      if (thinkingBudgets[effort]) {
+        body.thinking = { type: 'enabled', budget_tokens: thinkingBudgets[effort] };
+      } else if (sendSampling) {
+        body.temperature = opts.temperature !== undefined ? opts.temperature : this.temperature;
+      }
+      if (rawTools) {
+        body.tools = rawTools.map((t) => ({
+          name: t.function?.name || t.name,
+          description: t.function?.description || t.description || '',
+          input_schema: t.function?.parameters || t.input_schema || { type: 'object', properties: {} },
+        }));
+      }
+      return { protocol, url, headers, body };
     }
 
     if (protocol === 'openai-responses') {
-      const input = [...history, { role: 'user', content: userPromptContent }].map((m) => ({
+      const allMsgs = userPromptContent !== undefined && userPromptContent !== null
+        ? [...history, { role: 'user', content: userPromptContent }]
+        : [...history];
+      const input = allMsgs.map((m) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
         content: Array.isArray(m.content)
           ? m.content.map((p) => (p.type === 'image_url' ? { type: 'input_image', image_url: p.image_url?.url } : { type: 'input_text', text: p.text || '' }))
           : String(m.content || ''),
       }));
-      return {
-        protocol,
-        url,
-        headers,
-        body: {
-          model,
-          instructions: systemPrompt,
-          input,
-          temperature: this.temperature,
-          max_output_tokens: this.maxTokens,
-          stream: true,
-        },
+      const body = {
+        model,
+        instructions: systemPrompt,
+        input,
+        stream: true,
       };
+      if (sendSampling) {
+        body.temperature = opts.temperature !== undefined ? opts.temperature : this.temperature;
+        body.max_output_tokens = opts.maxTokens || this.maxTokens;
+      }
+      if (['low', 'medium', 'high', 'xhigh'].includes(effort)) {
+        body.reasoning = { effort: effort === 'xhigh' ? 'high' : effort };
+      }
+      if (rawTools) {
+        body.tools = rawTools.map((t) => ({
+          type: 'function',
+          name: t.function?.name || t.name,
+          description: t.function?.description || t.description || '',
+          parameters: t.function?.parameters || { type: 'object', properties: {} },
+        }));
+      }
+      return { protocol, url, headers, body };
     }
 
     // Default: openai-chat & ollama
     const messages = [
       { role: 'system', content: systemPrompt },
       ...history,
-      { role: 'user', content: userPromptContent },
+      ...(userPromptContent !== undefined && userPromptContent !== null
+        ? [{ role: 'user', content: userPromptContent }]
+        : []),
     ];
+    const body = {
+      model,
+      messages,
+      stream: true,
+    };
+    if (sendSampling) {
+      body.temperature = opts.temperature !== undefined ? opts.temperature : this.temperature;
+      body.top_p = opts.topP !== undefined ? opts.topP : this.topP;
+      body.max_tokens = opts.maxTokens || this.maxTokens;
+    } else if (opts.maxTokens !== undefined) {
+      body.max_tokens = opts.maxTokens;
+    }
+    if (effort === 'off') {
+      if (this.preset?.isLocal || /qwen|deepseek|glm/i.test(String(model || ''))) {
+        body.chat_template_kwargs = { enable_thinking: false };
+      }
+    } else if (['low', 'medium', 'high', 'xhigh'].includes(effort)) {
+      body.reasoning_effort = effort === 'xhigh' ? 'high' : effort;
+    }
+    if (rawTools) {
+      body.tools = rawTools;
+      body.tool_choice = opts.toolChoice || 'auto';
+    }
     return {
       protocol,
       url,
       headers,
-      body: {
-        model,
-        messages,
-        stream: true,
-        temperature: this.temperature,
-        max_tokens: this.maxTokens,
-        top_p: this.topP,
-      },
+      body,
     };
   }
 
@@ -1919,11 +2333,21 @@ export class AIProvider {
   }
 
   _extractNonStreamingResponse(json, protocol = 'openai-chat') {
-    if (!json || typeof json !== 'object') return { content: '', reasoning: '' };
+    if (!json || typeof json !== 'object') return { content: '', reasoning: '', toolCalls: [], finishReason: '' };
     if (protocol === 'anthropic-messages' && Array.isArray(json.content)) {
       const content = json.content.filter((b) => b.type === 'text').map((b) => b.text || '').join('');
       const reasoning = json.content.filter((b) => b.type === 'thinking').map((b) => b.thinking || '').join('');
-      return { content, reasoning };
+      const toolCalls = json.content
+        .filter((b) => b.type === 'tool_use')
+        .map((b, idx) => ({
+          id: b.id || `call_${idx}`,
+          type: 'function',
+          function: {
+            name: String(b.name || ''),
+            arguments: JSON.stringify(b.input || {}),
+          },
+        }));
+      return { content, reasoning, toolCalls, finishReason: String(json.stop_reason || '') };
     }
     if (protocol === 'openai-responses') {
       const content = typeof json.output_text === 'string'
@@ -1933,11 +2357,35 @@ export class AIProvider {
             .filter((c) => c.type === 'output_text' || c.type === 'text')
             .map((c) => c.text || '')
             .join('');
-      return { content, reasoning: '' };
+      const toolCalls = (json.output || [])
+        .filter((o) => o.type === 'function_call')
+        .map((o, idx) => ({
+          id: o.call_id || o.id || `call_${idx}`,
+          type: 'function',
+          function: {
+            name: String(o.name || ''),
+            arguments: typeof o.arguments === 'string' ? o.arguments : JSON.stringify(o.arguments || {}),
+          },
+        }));
+      return { content, reasoning: '', toolCalls, finishReason: String(json.status || '') };
     }
-    const content = String(json?.choices?.[0]?.message?.content || '');
-    const reasoning = String(json?.choices?.[0]?.message?.reasoning_content || json?.choices?.[0]?.message?.reasoning || '');
-    return { content, reasoning };
+    const msg = json?.choices?.[0]?.message || {};
+    const content = String(msg.content || '');
+    const reasoning = String(msg.reasoning_content || msg.reasoning || '');
+    const toolCalls = Array.isArray(msg.tool_calls)
+      ? msg.tool_calls.map((tc, idx) => ({
+          id: tc.id || `call_${idx}`,
+          type: 'function',
+          function: {
+            name: String(tc.function?.name || ''),
+            arguments: typeof tc.function?.arguments === 'string'
+              ? tc.function.arguments
+              : JSON.stringify(tc.function?.arguments || {}),
+          },
+        }))
+      : [];
+    const finishReason = String(json?.choices?.[0]?.finish_reason || '');
+    return { content, reasoning, toolCalls, finishReason };
   }
 
   parseSseLine(line, protocol = 'openai-chat') {
@@ -1949,14 +2397,43 @@ export class AIProvider {
       const json = JSON.parse(payloadStr);
 
       // Anthropic Messages SSE format
-      if (protocol === 'anthropic-messages' || json.type === 'content_block_delta') {
+      if (protocol === 'anthropic-messages' || json.type === 'content_block_delta' || json.type === 'content_block_start') {
+        if (json.type === 'content_block_start' && json.content_block?.type === 'tool_use') {
+          return {
+            contentDelta: '',
+            reasoningDelta: '',
+            toolCallDeltas: [{
+              index: Number(json.index) || 0,
+              id: json.content_block.id || '',
+              name: json.content_block.name || '',
+              argumentsDelta: '',
+            }],
+            finishReason: '',
+          };
+        }
         if (json.type === 'content_block_delta' && json.delta) {
           if (json.delta.type === 'text_delta') {
-            return { contentDelta: String(json.delta.text || ''), reasoningDelta: '' };
+            return { contentDelta: String(json.delta.text || ''), reasoningDelta: '', toolCallDeltas: [], finishReason: '' };
           }
           if (json.delta.type === 'thinking_delta') {
-            return { contentDelta: '', reasoningDelta: String(json.delta.thinking || '') };
+            return { contentDelta: '', reasoningDelta: String(json.delta.thinking || ''), toolCallDeltas: [], finishReason: '' };
           }
+          if (json.delta.type === 'input_json_delta') {
+            return {
+              contentDelta: '',
+              reasoningDelta: '',
+              toolCallDeltas: [{
+                index: Number(json.index) || 0,
+                id: '',
+                name: '',
+                argumentsDelta: String(json.delta.partial_json || ''),
+              }],
+              finishReason: '',
+            };
+          }
+        }
+        if (json.type === 'message_delta' && json.delta?.stop_reason) {
+          return { contentDelta: '', reasoningDelta: '', toolCallDeltas: [], finishReason: String(json.delta.stop_reason) };
         }
         return null;
       }
@@ -1964,19 +2441,46 @@ export class AIProvider {
       // OpenAI Responses API SSE format
       if (protocol === 'openai-responses' || String(json.type || '').startsWith('response.')) {
         if (json.type === 'response.output_text.delta' && typeof json.delta === 'string') {
-          return { contentDelta: json.delta, reasoningDelta: '' };
+          return { contentDelta: json.delta, reasoningDelta: '', toolCallDeltas: [], finishReason: '' };
         }
         if (
           (json.type === 'response.reasoning_summary_text.delta' || json.type === 'response.reasoning_text.delta') &&
           typeof json.delta === 'string'
         ) {
-          return { contentDelta: '', reasoningDelta: json.delta };
+          return { contentDelta: '', reasoningDelta: json.delta, toolCallDeltas: [], finishReason: '' };
+        }
+        if (json.type === 'response.output_item.added' && json.item?.type === 'function_call') {
+          return {
+            contentDelta: '',
+            reasoningDelta: '',
+            toolCallDeltas: [{
+              index: Number(json.output_index) || 0,
+              id: json.item.call_id || json.item.id || '',
+              name: json.item.name || '',
+              argumentsDelta: '',
+            }],
+            finishReason: '',
+          };
+        }
+        if (json.type === 'response.function_call_arguments.delta' && typeof json.delta === 'string') {
+          return {
+            contentDelta: '',
+            reasoningDelta: '',
+            toolCallDeltas: [{
+              index: Number(json.output_index) || 0,
+              id: '',
+              name: '',
+              argumentsDelta: json.delta,
+            }],
+            finishReason: '',
+          };
         }
         return null;
       }
 
       // OpenAI Chat Completions SSE format (default)
-      const delta = json.choices?.[0]?.delta || {};
+      const choice = json.choices?.[0] || {};
+      const delta = choice.delta || {};
       const contentDelta = typeof delta.content === 'string' ? delta.content : '';
       const reasoningDelta =
         typeof delta.reasoning_content === 'string'
@@ -1986,7 +2490,16 @@ export class AIProvider {
             : typeof delta.thinking === 'string'
               ? delta.thinking
               : '';
-      return { contentDelta, reasoningDelta };
+      const toolCallDeltas = Array.isArray(delta.tool_calls)
+        ? delta.tool_calls.map((tc, i) => ({
+            index: typeof tc.index === 'number' ? tc.index : i,
+            id: typeof tc.id === 'string' ? tc.id : '',
+            name: typeof tc.function?.name === 'string' ? tc.function.name : '',
+            argumentsDelta: typeof tc.function?.arguments === 'string' ? tc.function.arguments : '',
+          }))
+        : [];
+      const finishReason = typeof choice.finish_reason === 'string' ? choice.finish_reason : '';
+      return { contentDelta, reasoningDelta, toolCallDeltas, finishReason };
     } catch {
       return null;
     }
@@ -2004,6 +2517,9 @@ export class AIProvider {
       if (!parsed) return;
       const { contentDelta, reasoningDelta } = parsed;
       if (reasoningDelta) {
+        if (!fullReasoning) {
+          this._markActiveModelReasoningCapable();
+        }
         fullReasoning += reasoningDelta;
         this.lastReasoning = fullReasoning;
       }
@@ -2030,6 +2546,147 @@ export class AIProvider {
     return fullContent;
   }
 
+  async _readStreamWithTools(body, onChunk, protocol = 'openai-chat', onToolCallDelta = null) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let fullContent = '';
+    let fullReasoning = '';
+    let finishReason = '';
+    let buffer = '';
+    const toolMap = new Map();
+
+    const handleLine = (line) => {
+      const parsed = this.parseSseLine(line, protocol);
+      if (!parsed) return;
+      const { contentDelta, reasoningDelta, toolCallDeltas = [], finishReason: fr = '' } = parsed;
+      if (fr) finishReason = fr;
+      if (reasoningDelta) {
+        if (!fullReasoning) {
+          this._markActiveModelReasoningCapable();
+        }
+        fullReasoning += reasoningDelta;
+        this.lastReasoning = fullReasoning;
+      }
+      if (contentDelta) {
+        fullContent += contentDelta;
+      }
+      if (toolCallDeltas.length > 0) {
+        for (const td of toolCallDeltas) {
+          const idx = Number.isFinite(td.index) ? td.index : 0;
+          let entry = toolMap.get(idx);
+          if (!entry) {
+            entry = {
+              id: td.id || `call_${idx}_${Date.now().toString(36)}`,
+              type: 'function',
+              function: { name: '', arguments: '' },
+            };
+            toolMap.set(idx, entry);
+          }
+          if (td.id) entry.id = td.id;
+          if (td.name) entry.function.name += td.name;
+          if (td.argumentsDelta) entry.function.arguments += td.argumentsDelta;
+          onToolCallDelta?.(entry, td);
+        }
+      }
+      if (contentDelta || reasoningDelta) {
+        onChunk?.(contentDelta, fullContent, fullReasoning, reasoningDelta);
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        handleLine(line);
+      }
+    }
+
+    if (buffer.trim()) handleLine(buffer);
+    const toolCalls = Array.from(toolMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, entry]) => entry)
+      .filter((tc) => Boolean(tc.function.name));
+
+    return { content: fullContent, reasoning: fullReasoning, toolCalls, finishReason };
+  }
+
+  /**
+   * Executes a single chat completion round with native OpenAI/Anthropic/Responses tool calling.
+   * Returns { content, reasoning, toolCalls, finishReason }.
+   * Throws an Error with `err.toolsUnsupported = true` if the provider rejects the `tools` parameter.
+   */
+  async generateWithTools(systemPrompt, messages = [], opts = {}) {
+    if (!this.model) throw new Error('No model selected. Open Settings to load and select a model.');
+
+    const controller = new AbortController();
+    this.abortController = controller;
+    this._activeControllers.add(controller);
+
+    const onExternalAbort = () => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    this.lastReasoning = '';
+    const reqSpec = this.buildChatRequest(systemPrompt, null, messages, opts);
+
+    try {
+      let res;
+      try {
+        res = await this._fetchWithProxyFallback(
+          reqSpec.url,
+          {
+            method: 'POST',
+            headers: reqSpec.headers,
+            body: JSON.stringify(reqSpec.body),
+            signal: controller.signal,
+          },
+          { providerId: this.type, fetchImpl: opts.fetchImpl || globalThis.fetch }
+        );
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        throw new Error(this._formatConnectionError(err));
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const formatted = formatProviderHttpError(res.status, errText, { providerId: this.type, url: reqSpec.url });
+        const error = new Error(formatted);
+        if (
+          (res.status === 400 || res.status === 422 || res.status === 501) &&
+          /tool|function|unsupported|not support|invalid.*param|unknown.*field/i.test(errText)
+        ) {
+          error.toolsUnsupported = true;
+        }
+        throw error;
+      }
+
+      const contentType = res.headers?.get('content-type') || '';
+      if (!res.body || (contentType.includes('application/json') && !contentType.includes('event-stream'))) {
+        const json = await res.json().catch(() => null);
+        const extracted = this._extractNonStreamingResponse(json, reqSpec.protocol);
+        if (extracted.reasoning) {
+          this.lastReasoning = extracted.reasoning;
+          this._markActiveModelReasoningCapable(opts.model || this.model, this.type);
+        }
+        if (extracted.content || extracted.reasoning) {
+          opts.onChunk?.(extracted.content, extracted.content, extracted.reasoning, extracted.reasoning);
+        }
+        return extracted;
+      }
+
+      return await this._readStreamWithTools(res.body, opts.onChunk, reqSpec.protocol, opts.onToolCallDelta);
+    } finally {
+      this._activeControllers.delete(controller);
+      if (opts.signal) opts.signal.removeEventListener('abort', onExternalAbort);
+      if (this.abortController === controller) this.abortController = null;
+    }
+  }
+
   stop() {
     for (const ctrl of this._activeControllers) {
       try { ctrl.abort(); } catch {}
@@ -2043,6 +2700,7 @@ export class AIProvider {
     const serializedProviders = {};
     for (const [id, cfg] of Object.entries(this.providerConfigs)) {
       const preset = PROVIDER_PRESETS[id];
+      const hasCustomHeaders = cfg.customHeaders && Object.keys(cfg.customHeaders).length > 0;
       const isDefaultUnmodified =
         preset &&
         !cfg.custom &&
@@ -2051,6 +2709,7 @@ export class AIProvider {
         !cfg.baseUrl &&
         cfg.protocol === (preset.protocol || 'openai-chat') &&
         cfg.useProxy === (preset.defaultProxyMode || 'auto') &&
+        !hasCustomHeaders &&
         (!cfg.models || cfg.models.length === 0);
       if (isDefaultUnmodified) continue;
 
@@ -2063,6 +2722,7 @@ export class AIProvider {
         baseUrl: cfg.baseUrl || '',
         protocol: cfg.protocol || 'openai-chat',
         useProxy: cfg.useProxy || 'auto',
+        customHeaders: hasCustomHeaders ? { ...cfg.customHeaders } : {},
         custom: Boolean(cfg.custom),
         isLocal: Boolean(cfg.isLocal),
         logoCode: cfg.logoCode || '',
@@ -2078,6 +2738,7 @@ export class AIProvider {
         apiKey: this.apiKey,
         baseUrl: this.baseUrl,
         model: this.model,
+        overrideSampling: Boolean(this.overrideSampling),
         temperature: this.temperature,
         maxTokens: this.maxTokens,
         topP: this.topP,
@@ -2105,6 +2766,9 @@ export class AIProvider {
           const proto = saved.protocol && PROVIDER_PROTOCOLS[saved.protocol]
             ? saved.protocol
             : this.providerConfigs[id].protocol;
+          const savedHeaders = saved.customHeaders && typeof saved.customHeaders === 'object'
+            ? { ...saved.customHeaders }
+            : {};
           this.providerConfigs[id] = {
             ...this.providerConfigs[id],
             enabled: typeof saved.enabled === 'boolean' ? saved.enabled : this.providerConfigs[id].enabled,
@@ -2114,10 +2778,14 @@ export class AIProvider {
             useProxy: ['auto', 'always', 'direct'].includes(saved.useProxy)
               ? saved.useProxy
               : this.providerConfigs[id].useProxy,
+            customHeaders: savedHeaders,
             models: Array.isArray(saved.models) ? saved.models : [],
           };
         } else if (saved && saved.custom) {
           const proto = saved.protocol && PROVIDER_PROTOCOLS[saved.protocol] ? saved.protocol : 'openai-chat';
+          const savedHeaders = saved.customHeaders && typeof saved.customHeaders === 'object'
+            ? { ...saved.customHeaders }
+            : {};
           this.providerConfigs[id] = {
             id,
             name: saved.name || 'Custom Provider',
@@ -2132,7 +2800,7 @@ export class AIProvider {
             protocol: proto,
             supportedProtocols: ['openai-chat', 'anthropic-messages', 'openai-responses'],
             useProxy: ['auto', 'always', 'direct'].includes(saved.useProxy) ? saved.useProxy : 'auto',
-            customHeaders: {},
+            customHeaders: savedHeaders,
             modelsEndpoint: PROVIDER_PROTOCOLS[proto].modelsPath,
             chatEndpoint: PROVIDER_PROTOCOLS[proto].chatPath,
             placeholder: 'sk-...',
@@ -2152,6 +2820,7 @@ export class AIProvider {
     if (typeof d.apiKey === 'string') this.apiKey = d.apiKey;
     if (typeof d.baseUrl === 'string') this.baseUrl = d.baseUrl;
     if (typeof d.model === 'string') this.model = d.model;
+    if (typeof d.overrideSampling === 'boolean') this.overrideSampling = d.overrideSampling;
     if (Number.isFinite(Number(d.temperature))) this.temperature = Math.max(0, Math.min(2, Number(d.temperature)));
     if (Number.isFinite(Number(d.maxTokens)) && Number(d.maxTokens) > 0) this.maxTokens = Math.round(Number(d.maxTokens));
     if (Number.isFinite(Number(d.topP))) this.topP = Math.max(0, Math.min(1, Number(d.topP)));

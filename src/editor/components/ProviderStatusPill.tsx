@@ -1,10 +1,21 @@
-import { ChevronDown, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import {
+  ChevronDown,
+  ExternalLink,
+  KeyRound,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { ProviderStatusSnapshot } from "@/editor/lib/shell-state";
+import { MorphActionButton, useMorphActionState } from "@/editor/components/MorphActionButton";
+import { ProviderLogo } from "@/editor/components/ProviderLogo";
+import { useMotionProfile } from "@/editor/lib/motion-presets";
+import {
+  isSafeHttpsUrl,
+  type ProviderStatusSnapshot,
+} from "@/editor/lib/shell-state";
 import { cn } from "@/lib/utils";
-
-const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 
 interface ProviderStatusPillProps {
   provider: ProviderStatusSnapshot;
@@ -19,8 +30,9 @@ export function ProviderStatusPill({
   onManageProviders,
   onEnableSimulation,
 }: ProviderStatusPillProps) {
+  const profile = useMotionProfile();
+  const retryMorph = useMorphActionState(1600);
   const [open, setOpen] = useState(false);
-  const [retrying, setRetrying] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -60,14 +72,10 @@ export function ProviderStatusPill({
         ? "bg-orange-500/10 text-orange-700 dark:text-orange-400"
         : "bg-red-500/10 text-red-600 dark:text-red-400";
 
-  const handleRetry = async () => {
-    if (retrying) return;
-    setRetrying(true);
-    try {
+  const handleRetry = () => {
+    void retryMorph.runAction(async () => {
       await onRetry();
-    } finally {
-      setRetrying(false);
-    }
+    });
   };
 
   return (
@@ -78,8 +86,8 @@ export function ProviderStatusPill({
         aria-haspopup="dialog"
         aria-label={`Provider status: ${provider.pillLabel}`}
         className={cn(
-          "inline-flex h-8 items-center gap-2 rounded-full bg-black/5 px-2.5 text-xs text-zinc-700 outline-hidden transition-colors duration-150 hover:bg-black/10 focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/10",
-          open && "bg-black/10 text-zinc-900 dark:bg-white/10 dark:text-zinc-100"
+          "inline-flex h-8 items-center gap-2 rounded-full bg-slate-100 px-2.5 text-xs text-slate-800 ring-1 ring-slate-900/10 outline-hidden transition-colors duration-150 hover:bg-slate-200/80 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-white/5 dark:text-zinc-200 dark:ring-0 dark:hover:bg-white/10 dark:focus-visible:ring-zinc-400/50",
+          open && "bg-slate-200/90 text-slate-950 dark:bg-white/10 dark:text-zinc-100"
         )}
         id="btnProviderStatusPill"
         onClick={() => setOpen((v) => !v)}
@@ -91,7 +99,7 @@ export function ProviderStatusPill({
         <ChevronDown
           aria-hidden="true"
           className={cn(
-            "size-3.5 shrink-0 text-zinc-400 transition-transform duration-150",
+            "size-3.5 shrink-0 text-slate-500 transition-transform duration-150 dark:text-zinc-400",
             open && "rotate-180"
           )}
           strokeWidth={2}
@@ -103,17 +111,28 @@ export function ProviderStatusPill({
           <motion.div
             animate={{ opacity: 1, scale: 1, y: 0 }}
             aria-label="Provider connection status"
-            className="absolute top-full right-0 z-50 mt-2 w-72 origin-top-right rounded-2xl bg-white p-3 shadow-[0_8px_24px_-8px_rgb(0_0_0/0.18)] ring-1 ring-black/10 dark:bg-zinc-900 dark:ring-white/10"
-            exit={{ opacity: 0, scale: 0.97, y: -4 }}
+            className="absolute top-full right-0 z-50 mt-2 w-72 origin-top-right rounded-2xl bg-white p-3 shadow-[0_16px_38px_-8px_rgb(15_23_42/0.20)] ring-1 ring-slate-900/12 dark:bg-zinc-900 dark:ring-white/10"
+            exit={{ opacity: 0, scale: 0.96, y: -4, transition: profile.exitFast }}
             id={panelId}
-            initial={{ opacity: 0, scale: 0.97, y: -4 }}
+            initial={{ opacity: 0, scale: 0.96, y: -5 }}
             role="dialog"
-            transition={{ duration: 0.16, ease: EASE_OUT }}
+            transition={profile.springPopover}
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+                <div className="flex items-center gap-2">
+                  {provider.logoUrl ? (
+                    <ProviderLogo
+                      logoCode={provider.logoCode}
+                      logoDarkUrl={provider.logoDarkUrl}
+                      logoPadded={provider.logoPadded}
+                      logoUrl={provider.logoUrl}
+                      name={provider.providerName}
+                      size="sm"
+                    />
+                  ) : (
+                    <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+                  )}
                   <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
                     {provider.providerName}
                   </p>
@@ -132,33 +151,58 @@ export function ProviderStatusPill({
               </span>
             </div>
 
-            <div className="mt-3 space-y-1 border-t border-zinc-100 pt-2.5 text-xs dark:border-white/10">
+            <div className="mt-3 space-y-1 border-t border-slate-200/80 pt-2.5 text-xs dark:border-white/10">
               <div className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1">
-                <span className="text-zinc-500 dark:text-zinc-400">Model</span>
-                <span className="max-w-[160px] truncate font-medium text-zinc-900 dark:text-zinc-100">
+                <span className="text-slate-600 dark:text-zinc-400">Model</span>
+                <span className="max-w-[160px] truncate font-medium text-slate-900 dark:text-zinc-100">
                   {provider.modelLabel}
                 </span>
               </div>
               {provider.endpointHost && (
                 <div className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1">
-                  <span className="text-zinc-500 dark:text-zinc-400">Endpoint</span>
-                  <span className="max-w-[160px] truncate font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                  <span className="text-slate-600 dark:text-zinc-400">Endpoint</span>
+                  <span className="max-w-[160px] truncate font-mono text-[11px] text-slate-700 dark:text-zinc-300">
                     {provider.endpointHost}
                   </span>
                 </div>
               )}
               <div className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1">
-                <span className="text-zinc-500 dark:text-zinc-400">Catalog</span>
-                <span className="tabular-nums text-zinc-600 dark:text-zinc-300">
+                <span className="text-slate-600 dark:text-zinc-400">Catalog</span>
+                <span className="tabular-nums text-slate-700 dark:text-zinc-300">
                   {provider.modelsCount} {provider.modelsCount === 1 ? "model" : "models"}
                 </span>
               </div>
             </div>
 
             {!provider.ready && (
-              <div className="mt-2 border-t border-zinc-100 pt-2 dark:border-white/10">
+              <div className="mt-2 space-y-1 border-t border-slate-200/80 pt-2 dark:border-white/10">
+                {provider.requiresKey && isSafeHttpsUrl(provider.apiKeyUrl) && (
+                  <a
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-blue-950 outline-hidden transition-colors duration-150 hover:bg-blue-950/8 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-zinc-100 dark:hover:bg-white/10"
+                    data-testid="pill-get-api-key"
+                    href={provider.apiKeyUrl}
+                    onClick={() => setOpen(false)}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <KeyRound
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-blue-900 dark:text-zinc-300"
+                        strokeWidth={2}
+                      />
+                      <span className="truncate">Get API key</span>
+                    </span>
+                    <ExternalLink
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-slate-500 dark:text-zinc-400"
+                      strokeWidth={2}
+                    />
+                  </a>
+                )}
+
                 <button
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-zinc-700 outline-hidden transition-colors duration-150 hover:bg-zinc-100 focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:text-zinc-200 dark:hover:bg-white/5"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-800 outline-hidden transition-colors duration-150 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-zinc-200 dark:hover:bg-white/5"
                   onClick={async () => {
                     await onEnableSimulation();
                     setOpen(false);
@@ -166,32 +210,30 @@ export function ProviderStatusPill({
                   type="button"
                 >
                   <span className="inline-flex items-center gap-1.5 font-medium">
-                    <Sparkles className="size-3.5 text-zinc-500 dark:text-zinc-400" strokeWidth={2} />
+                    <Sparkles className="size-3.5 text-slate-600 dark:text-zinc-400" strokeWidth={2} />
                     <span>Use Simulation Key</span>
                   </span>
-                  <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-500">
                     wf-sim-local
                   </span>
                 </button>
               </div>
             )}
 
-            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-zinc-100 pt-2.5 dark:border-white/10">
-              <button
-                className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-zinc-600 outline-hidden transition-colors duration-150 hover:bg-black/5 hover:text-zinc-900 focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
-                disabled={retrying}
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5 dark:border-white/10">
+              <MorphActionButton
+                busyLabel="Checking…"
+                className="h-7 rounded-full px-3 text-xs font-medium text-slate-700 hover:bg-slate-900/8 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                idleIcon={<RefreshCw className="size-3.5 shrink-0" strokeWidth={2} />}
+                idleLabel="Retry"
                 onClick={handleRetry}
-                type="button"
-              >
-                <RefreshCw
-                  className={cn("size-3.5", retrying && "animate-spin")}
-                  strokeWidth={2}
-                />
-                <span>{retrying ? "Checking…" : "Retry"}</span>
-              </button>
+                phase={retryMorph.phase}
+                successClassName="text-emerald-700 dark:text-emerald-400"
+                successLabel="Checked"
+              />
 
               <button
-                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-zinc-900 px-3 text-xs font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.16)] outline-hidden transition-colors duration-150 hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-400/50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-blue-950 px-3 text-xs font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(15_23_42/0.18)] outline-hidden transition-colors duration-150 hover:bg-blue-900 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
                 onClick={() => {
                   setOpen(false);
                   onManageProviders();

@@ -216,3 +216,36 @@ export const KEYBOARD_SHORTCUTS_LIST = [
   { id: 'quick-open', label: 'Quick open file', description: 'Jump to any file in the code editor', keys: 'Ctrl + P' },
   { id: 'close-view', label: 'Back / dismiss', description: 'Exit Settings or close open menus', keys: 'Esc' },
 ];
+
+/**
+ * Pure filter for the Settings -> Skills list pane.
+ * @param {Array} skills
+ * @param {{ query?: string, filter?: 'all'|'active'|'available' }} opts
+ */
+export function filterSkillsList(skills = [], { query = '', filter = 'all' } = {}) {
+  const q = String(query || '').trim().toLowerCase();
+  const mode = filter === 'active' || filter === 'available' ? filter : 'all';
+  return (skills || []).filter((s) => {
+    if (mode === 'active' && !s.enabled) return false;
+    if (mode === 'available' && s.enabled) return false;
+    if (!q) return true;
+    return (
+      String(s.name || '').toLowerCase().includes(q) ||
+      String(s.description || '').toLowerCase().includes(q) ||
+      String(s.source || '').toLowerCase().includes(q)
+    );
+  });
+}
+
+/**
+ * Splits a keyboard shortcut string like "Ctrl + K" into crisp keycap tokens.
+ * @param {string} keysStr
+ * @returns {string[]}
+ */
+export function parseShortcutKeys(keysStr = '') {
+  return String(keysStr || '')
+    .split(/\s*\+\s*/)
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
+

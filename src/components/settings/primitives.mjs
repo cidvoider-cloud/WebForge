@@ -1,7 +1,7 @@
 /**
- * WebForge Settings — Reusable UI Primitives (Cherry Studio Structure, WebForge Tokens)
+ * WebForge Settings — Reusable Corporate UI Primitives (ModelProvider & DefaultModels Parity)
  * Shared components: SettingsLayout, SettingsNav, SettingsPage, SettingsCard, SettingsRow,
- * ListPane, ListItem, Switch, ModelSelect, SecretInput, EmptyState.
+ * ListPane, ListItem, Switch, ModelSelect, LookSelect, SecretInput, EmptyState.
  */
 
 import { escapeHtml } from '../../../js/modules/storage.mjs';
@@ -49,6 +49,7 @@ export function SettingsLayout({
 }
 
 export function SettingsNav({ groups = [], activePageId = '', searchQuery = '' } = {}) {
+  const hasQuery = Boolean(String(searchQuery || '').trim());
   const groupsHtml = groups.length
     ? groups
         .map(
@@ -66,7 +67,7 @@ export function SettingsNav({ groups = [], activePageId = '', searchQuery = '' }
                       data-st-nav="${escapeHtml(item.id)}"
                       aria-current="${active ? 'page' : 'false'}"
                     >
-                      ${renderKubaiIcon(item.id, { size: 18, className: 'st-nav-kb-icon' })}
+                      <i data-lucide="${escapeHtml(item.icon || 'circle')}" class="st-nav-icon" aria-hidden="true"></i>
                       <span class="truncate">${escapeHtml(item.label)}</span>
                     </button>
                   `;
@@ -81,10 +82,12 @@ export function SettingsNav({ groups = [], activePageId = '', searchQuery = '' }
 
   return `
     <div class="st-nav-head">
-      <button type="button" class="st-back-btn" id="btnSettingsBack" aria-label="Back to previous screen" title="Back (Esc)">
-        <i data-lucide="arrow-left"></i>
-        <span>Back</span>
-      </button>
+      <div class="st-nav-head-top">
+        <button type="button" class="st-back-btn" id="btnSettingsBack" aria-label="Back to previous screen" title="Back (Esc)">
+          <i data-lucide="arrow-left"></i>
+          <span>Back</span>
+        </button>
+      </div>
       <h1 class="st-nav-title">Settings</h1>
       <div class="st-search-wrap">
         <i data-lucide="search" aria-hidden="true"></i>
@@ -97,6 +100,15 @@ export function SettingsNav({ groups = [], activePageId = '', searchQuery = '' }
           autocomplete="off"
           aria-label="Search settings"
         >
+        <button
+          type="button"
+          class="st-search-clear ${hasQuery ? '' : 'hidden'}"
+          id="btnStNavSearchClear"
+          aria-label="Clear settings search"
+          title="Clear search"
+        >
+          <i data-lucide="x"></i>
+        </button>
       </div>
     </div>
     <nav class="st-nav-scroll" aria-label="Settings sections">
@@ -122,8 +134,31 @@ export function SettingsPage({ title = '', subtitle = '', headerActionHtml = '',
   `;
 }
 
-export function SettingsCard({ title = '', description = '', headerRightHtml = '', rowsHtml = '', bodyHtml = '', id = '' } = {}) {
+export function SettingsCard({
+  title = '',
+  eyebrow = '',
+  description = '',
+  headerRightHtml = '',
+  rowsHtml = '',
+  bodyHtml = '',
+  id = '',
+} = {}) {
   const idAttr = id ? `id="${escapeHtml(id)}"` : '';
+  const useEyebrowStyle = Boolean(eyebrow || (title && !description && !headerRightHtml));
+  const eyebrowText = eyebrow || (useEyebrowStyle ? title : '');
+
+  if (useEyebrowStyle) {
+    return `
+      <section class="st-card-group" ${idAttr}>
+        ${eyebrowText ? `<h3 class="st-section-eyebrow">${escapeHtml(eyebrowText)}</h3>` : ''}
+        <div class="st-card">
+          ${rowsHtml ? `<div class="st-card-rows">${rowsHtml}</div>` : ''}
+          ${bodyHtml ? `<div class="st-card-body">${bodyHtml}</div>` : ''}
+        </div>
+      </section>
+    `;
+  }
+
   return `
     <div class="st-card" ${idAttr}>
       ${
@@ -160,16 +195,22 @@ export function SettingsRow({
   return `
     <div class="st-row ${escapeHtml(className)}" ${idAttr}>
       <div class="st-row-left">
-        <div class="st-row-title-line">
-          ${icon ? `<i data-lucide="${escapeHtml(icon)}" class="st-row-icon" aria-hidden="true"></i>` : ''}
-          <${tag} class="st-row-label" ${forAttr}>${escapeHtml(label)}</${tag}>
-          ${
-            tooltip
-              ? `<span class="st-info-tip" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}" tabindex="0"><i data-lucide="info"></i></span>`
-              : ''
-          }
+        ${
+          icon
+            ? `<span class="st-row-icon-wrap" aria-hidden="true"><i data-lucide="${escapeHtml(icon)}" class="st-row-icon"></i></span>`
+            : ''
+        }
+        <div class="st-row-copy">
+          <div class="st-row-title-line">
+            <${tag} class="st-row-label" ${forAttr}>${escapeHtml(label)}</${tag}>
+            ${
+              tooltip
+                ? `<span class="st-info-tip" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}" tabindex="0"><i data-lucide="info"></i></span>`
+                : ''
+            }
+          </div>
+          ${description ? `<p class="st-row-desc">${escapeHtml(description)}</p>` : ''}
         </div>
-        ${description ? `<p class="st-row-desc">${escapeHtml(description)}</p>` : ''}
       </div>
       <div class="st-row-right">
         ${controlHtml}
@@ -184,6 +225,7 @@ export function ListPane({
   searchPlaceholder = 'Filter…',
   searchValue = '',
   filterBtnHtml = '',
+  headerControlsHtml = '',
   itemsHtml = '',
   footerHtml = '',
   mobileDropdownHtml = '',
@@ -195,19 +237,22 @@ export function ListPane({
       ${mobileDropdownHtml ? `<div class="st-list-mobile-picker">${mobileDropdownHtml}</div>` : ''}
       <div class="st-list-desktop">
         <div class="st-list-head">
-          <div class="st-search-wrap st-list-search-wrap">
-            <i data-lucide="search" aria-hidden="true"></i>
-            <input
-              type="search"
-              id="${escapeHtml(searchId)}"
-              class="st-input st-search-input"
-              placeholder="${escapeHtml(searchPlaceholder)}"
-              value="${escapeHtml(searchValue)}"
-              autocomplete="off"
-              aria-label="${escapeHtml(searchPlaceholder)}"
-            >
+          <div class="st-list-head-row">
+            <div class="st-search-wrap st-list-search-wrap">
+              <i data-lucide="search" aria-hidden="true"></i>
+              <input
+                type="search"
+                id="${escapeHtml(searchId)}"
+                class="st-input st-search-input"
+                placeholder="${escapeHtml(searchPlaceholder)}"
+                value="${escapeHtml(searchValue)}"
+                autocomplete="off"
+                aria-label="${escapeHtml(searchPlaceholder)}"
+              >
+            </div>
+            ${filterBtnHtml}
           </div>
-          ${filterBtnHtml}
+          ${headerControlsHtml ? `<div class="st-list-head-filters">${headerControlsHtml}</div>` : ''}
         </div>
         <div class="st-list-scroll" role="listbox">
           ${itemsHtml}
@@ -258,6 +303,71 @@ export function Switch({ id = '', checked = false, ariaLabel = '', dataAttrs = {
       <input type="checkbox" class="st-switch-input" ${checked ? 'checked' : ''} ${attrs}>
       <span class="st-switch-track" aria-hidden="true"></span>
     </label>
+  `;
+}
+
+/**
+ * Corporate ring-framed custom dropdown popover (vanilla/HTML twin of LookSelectPopover.tsx).
+ */
+export function LookSelect({
+  id = '',
+  value = '',
+  options = [],
+  placeholder = 'Select…',
+  ariaLabel = 'Select option',
+  open = false,
+  align = 'right',
+  widthClass = '',
+  dataAttrs = {},
+} = {}) {
+  const active = options.find((opt) => String(opt.value) === String(value));
+  const triggerLabel = active ? active.label : placeholder;
+  const triggerAttrs = attrString({
+    id: id || undefined,
+    'aria-label': ariaLabel,
+    'aria-haspopup': 'listbox',
+    'aria-expanded': open ? 'true' : 'false',
+    'data-st-look-select-trigger': id,
+    ...dataAttrs,
+  });
+
+  const optionsHtml = options
+    .map((opt) => {
+      const selected = String(opt.value) === String(value);
+      return `
+        <button
+          type="button"
+          role="option"
+          aria-selected="${selected ? 'true' : 'false'}"
+          class="st-look-select-option ${selected ? 'is-selected' : ''}"
+          data-st-look-select-option="${escapeHtml(id)}"
+          data-value="${escapeHtml(String(opt.value))}"
+        >
+          <span class="st-look-select-opt-copy">
+            <span class="st-look-select-opt-label truncate">${escapeHtml(opt.label)}</span>
+            ${opt.description ? `<span class="st-look-select-opt-desc truncate">${escapeHtml(opt.description)}</span>` : ''}
+          </span>
+          ${selected ? '<i data-lucide="check" class="st-look-select-check" aria-hidden="true"></i>' : ''}
+        </button>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="st-look-select ${open ? 'is-open' : ''} ${escapeHtml(widthClass)}" data-st-look-select="${escapeHtml(id)}">
+      <button type="button" class="st-look-select-trigger" ${triggerAttrs}>
+        <span class="st-look-select-value truncate">${escapeHtml(triggerLabel)}</span>
+        <i data-lucide="chevron-down" class="st-look-select-chevron" aria-hidden="true"></i>
+      </button>
+      <div
+        class="st-look-select-menu ${align === 'left' ? 'align-left' : 'align-right'}"
+        role="listbox"
+        aria-label="${escapeHtml(ariaLabel)}"
+        ${open ? '' : 'hidden'}
+      >
+        ${optionsHtml}
+      </div>
+    </div>
   `;
 }
 

@@ -91,5 +91,15 @@ test("deriveConnectBannerCopy produces concise setup and offline banner copy", (
   assert.equal(local.tone, "offline");
   assert.equal(local.message, "LM Studio offline (localhost:1234)");
   assert.equal(local.primaryLabel, "Retry");
+
+  const tunnel = deriveConnectBannerCopy({
+    providerName: "Strata",
+    isLocal: true,
+    endpointUrl: "https://english-savings-messages-accounting.trycloudflare.com/v1",
+  });
+  assert.equal(tunnel.tone, "offline");
+  assert.equal(tunnel.message, "Strata offline");
+  assert.match(tunnel.title, /english-savings-messages-accounting\.trycloudflare\.com/);
 });
+
 

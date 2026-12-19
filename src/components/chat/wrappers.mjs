@@ -955,7 +955,7 @@ export function renderNormalizedTurn(turn, uiState = {}, reasoningStore = null) 
 
   const headerParts = [
     modeLabel,
-    turn.model?.id || 'unconfigured',
+    turn.model?.name || turn.model?.id || 'unconfigured',
     formatDurationMs(elapsedMs),
   ];
   if (isRunning && usage?.tps > 0) {

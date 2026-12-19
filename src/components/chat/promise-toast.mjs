@@ -25,7 +25,7 @@ export function buildPromiseToastMarkup({
         ? '!'
         : safeTone === 'pending'
           ? '○'
-          : '·';
+          : 'i';
 
   return `
     <div class="wf-promise-toast" data-pattern="FB-01" data-tone="${escapeHtml(safeTone)}" data-toast-id="${escapeHtml(id)}" role="status" aria-live="polite">

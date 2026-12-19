@@ -21,7 +21,7 @@
 
   --chat-primary: var(--md-primary, #FAFAFA);
   --chat-on-primary: var(--md-on-primary, #09090B);
-  --chat-accent: var(--wf-accent-forge, #F59E0B);
+  --chat-accent: #E4E4E7;
 
   --chat-success: #4ADE80;
   --chat-success-bg: rgba(34, 197, 94, 0.11);
@@ -47,34 +47,34 @@
   --chat-radius-lg: 14px;
 
   --chat-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --chat-dur-fast: 150ms;
-  --chat-dur-mid: 220ms;
+  --chat-dur-fast: calc(150ms * var(--wf-motion-scale, 1));
+  --chat-dur-mid: calc(220ms * var(--wf-motion-scale, 1));
 }
 
 [data-theme="light"] {
   --chat-bg: var(--md-surface, #FFFFFF);
-  --chat-canvas: var(--md-bg, #F8F8FA);
-  --chat-surface: var(--md-surface-container-low, #FAFAFC);
-  --chat-surface-elevated: var(--md-surface-container, #F4F4F6);
-  --chat-surface-hover: var(--md-surface-container-high, #EAEAEF);
-  --chat-border: var(--md-outline-variant, rgba(24, 24, 27, 0.1));
-  --chat-border-strong: var(--md-outline, rgba(24, 24, 27, 0.2));
+  --chat-canvas: var(--md-bg, #F1F4F9);
+  --chat-surface: var(--md-surface-container-low, #F6F8FC);
+  --chat-surface-elevated: var(--md-surface-container, #EAEFF6);
+  --chat-surface-hover: #E3E9F2;
+  --chat-border: var(--md-outline-variant, rgba(15, 23, 42, 0.11));
+  --chat-border-strong: var(--md-outline, rgba(15, 23, 42, 0.22));
 
-  --chat-ink: var(--md-text, #09090B);
-  --chat-ink-muted: var(--md-text-muted, #52525B);
-  --chat-ink-dim: #5E5E68;
+  --chat-ink: var(--md-text, #0F172A);
+  --chat-ink-muted: var(--md-text-muted, #475569);
+  --chat-ink-dim: #4C5B70;
 
-  --chat-primary: var(--md-primary, #18181B);
+  --chat-primary: var(--md-primary, #1A3668);
   --chat-on-primary: var(--md-on-primary, #FFFFFF);
-  --chat-accent: #92400E;
+  --chat-accent: #1A3668;
 
   --chat-success: #166534;
-  --chat-success-bg: rgba(22, 101, 52, 0.09);
+  --chat-success-bg: rgba(22, 101, 52, 0.10);
   --chat-warning: #92400E;
-  --chat-warning-bg: rgba(146, 64, 14, 0.09);
+  --chat-warning-bg: rgba(146, 64, 14, 0.10);
   --chat-error: #B91C1C;
-  --chat-error-bg: rgba(220, 38, 38, 0.08);
-  --chat-error-border: rgba(185, 28, 28, 0.28);
+  --chat-error-bg: rgba(220, 38, 38, 0.09);
+  --chat-error-border: rgba(185, 28, 28, 0.30);
 }
 
 /* ── Shared Base Typography & Focus ── */
@@ -173,12 +173,24 @@
 }
 
 /* ── Turn Container ── */
+@keyframes wfChatTurnEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .wf-turn {
   display: flex;
   flex-direction: column;
   gap: var(--chat-space-4);
   padding: var(--chat-space-4) 0;
   border-bottom: 1px solid var(--chat-border);
+  animation: wfChatTurnEnter calc(210ms * var(--wf-motion-scale, 1)) var(--chat-ease) both;
 }
 
 .wf-turn:last-child {
@@ -1222,19 +1234,36 @@
 
 .wf-promise-toast {
   position: fixed;
-  bottom: 16px;
-  right: 16px;
-  z-index: 90;
-  display: flex;
+  top: 60px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  translate: -50% 0;
+  z-index: 120;
+  display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 14px;
-  border-radius: var(--chat-radius-md);
+  width: max-content;
+  max-width: min(460px, calc(100vw - 24px));
+  box-sizing: border-box;
+  padding: 9px 12px 9px 14px;
+  border-radius: var(--chat-radius-lg);
   border: 1px solid var(--chat-border-strong);
   background: var(--chat-surface-elevated);
   color: var(--chat-ink);
   font-size: 13px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.28);
+}
+
+@media (min-width: 768px) {
+  .wf-promise-toast {
+    top: auto;
+    left: auto;
+    right: 20px;
+    bottom: 20px;
+    translate: 0 0;
+    max-width: min(440px, calc(100vw - 40px));
+  }
 }
 
 /* ── /dev/chat Test Bench Shell ── */
@@ -1413,7 +1442,10 @@
   font-weight: 500;
   cursor: pointer;
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 8px 24px -8px rgb(0 0 0 / 0.18);
-  transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1), transform 150ms cubic-bezier(0.23, 1, 0.32, 1), background 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition:
+    opacity var(--chat-dur-fast) cubic-bezier(0.23, 1, 0.32, 1),
+    transform var(--chat-dur-fast) var(--wf-ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1)),
+    background var(--chat-dur-fast) cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 [data-theme="light"] .wf-jump-latest-btn {
@@ -1424,6 +1456,10 @@
 .wf-jump-latest-btn:hover {
   background: var(--chat-surface-hover);
   transform: translateX(-50%) translateY(-1px);
+}
+
+.wf-jump-latest-btn:active {
+  transform: translateX(-50%) scale(0.96);
 }
 
 .wf-jump-latest-btn.hidden {
@@ -1700,8 +1736,17 @@
 
 /* Promise Toast (FB-01) */
 .wf-promise-toast-glyph {
-  font-weight: 600;
-  color: var(--chat-ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--chat-surface-hover);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--chat-ink);
   flex-shrink: 0;
 }
 
@@ -1714,9 +1759,12 @@
 }
 
 .wf-promise-toast-msg {
-  font-size: 13px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
   line-height: 1.4;
   color: var(--chat-ink);
+  overflow-wrap: break-word;
 }
 
 /* Docked Right-Stage Inspector Tab (never covers preview) */
@@ -3900,8 +3948,7 @@ dialog.wf-approval-dialog {
 }
 
 dialog.wf-approval-dialog::backdrop {
-  background: rgba(9, 9, 11, 0.56);
-  backdrop-filter: blur(4px);
+  background: var(--md-backdrop, rgba(9, 9, 11, 0.56));
 }
 
 .wf-approval-card {
@@ -4145,4 +4192,43 @@ dialog.wf-approval-dialog::backdrop {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
   }
+}
+
+:root[data-motion-speed="reduced"] .wf-shimmer-text {
+  animation: none !important;
+  background: none !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+  color: var(--chat-ink) !important;
+}
+
+:root[data-motion-speed="reduced"] .wf-turn,
+:root[data-motion-speed="reduced"] .wf-island-dot,
+:root[data-motion-speed="reduced"] .wf-step-glyph,
+:root[data-motion-speed="reduced"] .wf-lane-dot,
+:root[data-motion-speed="reduced"] .wf-att-reading-dot {
+  animation: none !important;
+}
+
+:root[data-motion-speed="reduced"] .wf-chat-root,
+:root[data-motion-speed="reduced"] .wf-chat-root *,
+:root[data-motion-speed="reduced"] .wf-tool-dock,
+:root[data-motion-speed="reduced"] .wf-tool-dock *,
+:root[data-motion-speed="reduced"] .wf-palette-dialog,
+:root[data-motion-speed="reduced"] .wf-palette-dialog *,
+:root[data-motion-speed="reduced"] .wf-approval-dialog,
+:root[data-motion-speed="reduced"] .wf-approval-dialog *,
+:root[data-motion-speed="reduced"] .wf-element-tooltip,
+:root[data-motion-speed="reduced"] .wf-element-tooltip *,
+:root[data-motion-speed="reduced"] .wf-promise-toast,
+:root[data-motion-speed="reduced"] .wf-promise-toast *,
+:root[data-motion-speed="reduced"] .wf-branch-bar-slot,
+:root[data-motion-speed="reduced"] .wf-branch-bar-slot *,
+:root[data-motion-speed="reduced"] .wf-inspector-shell,
+:root[data-motion-speed="reduced"] .wf-inspector-shell *,
+:root[data-motion-speed="reduced"] .wf-save-status {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
 }

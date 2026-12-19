@@ -23,6 +23,7 @@ import {
   getWatermelonBlockCategoryForSlot,
   resourceToSkillDefinition,
 } from './watermelon-ecosystem.mjs';
+import { LookSelect } from '../../src/components/settings/primitives.mjs';
 
 function formatSubCategoryLabel(slug = '') {
   return String(slug || '')
@@ -173,7 +174,7 @@ export class UILibraryModalController {
     const libModal = document.getElementById('uiLibraryModal');
 
     if (this.pickerContext?.mode === 'pick-slot' && typeof this.pickerContext.onPickSlot === 'function') {
-      const swatch = lib.swatches?.[2] || lib.swatches?.[0] || '#F59E0B';
+      const swatch = lib.swatches?.[2] || lib.swatches?.[0] || 'var(--md-primary)';
       const payload = {
         id: String(element.id || `${lib.id}-${element.name || 'item'}`),
         libraryId: String(lib.id),
@@ -193,6 +194,9 @@ export class UILibraryModalController {
         ).trim(),
         manifest: element.manifest || null,
         dependencies: element.dependencies || element.manifest?.dependencies || {},
+        auxiliaryFiles: Array.isArray(element.auxiliaryFiles) ? element.auxiliaryFiles : [],
+        demoCode: String(element.demoCode || '').trim(),
+        isRemote: Boolean(lib.isRemoteCatalog || element.isRemote),
         usageNotes: element.usageNotes || '',
         verificationStatus: element.verificationStatus || element.status || VERIFICATION_STATUS.VERIFIED,
       };
@@ -868,7 +872,11 @@ export class UILibraryModalController {
     this.subpanelPayload = null;
     this._syncCanvasThemeButton();
     const dialog = document.getElementById('uiLibraryModal');
-    if (dialog && !dialog.open) dialog.showModal();
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+      dialog.setAttribute('tabindex', '-1');
+      dialog.focus({ preventScroll: true });
+    }
     this.render();
 
     const fallbackNotice = this.manager.consumeActiveLibraryFallbackNotice();
@@ -1210,7 +1218,6 @@ export class UILibraryModalController {
       listEl.innerHTML = `
         <div class="ui-lib-wm-brand">
           <div class="ui-lib-wm-brand-row">
-            <span class="ui-lib-pack-dot" style="background:#10B981"></span>
             <span class="ui-lib-wm-brand-title">Watermelon UI</span>
           </div>
           <span class="ui-lib-wm-brand-sub">ui.watermelon.sh</span>
@@ -1974,9 +1981,8 @@ export class UILibraryModalController {
     } else if (this.subpanelMode === 'add-element') {
       const lib = this._getSelectedLibrary();
       const preset = this.subpanelPayload || {};
-      const catOptions = UI_ELEMENT_CATEGORIES.map(
-        (c) => `<option value="${c.id}" ${preset.category === c.id ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
-      ).join('');
+      const categoryOptions = UI_ELEMENT_CATEGORIES.map((c) => ({ value: c.id, label: c.label }));
+      const selectedCategoryVal = preset.category || categoryOptions[0]?.value || 'buttons';
       const targetNote = lib?.isBuiltIn
         ? `Adding to built-in "${lib.name}" automatically creates/updates "${lib.name} (Custom)".`
         : `Adding directly to "${lib?.name || 'Custom Library'}".`;
@@ -1994,7 +2000,15 @@ export class UILibraryModalController {
           </div>
           <div>
             <label style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Category</label>
-            <select id="newElCategory">${catOptions}</select>
+            <input type="hidden" id="newElCategory" value="${escapeHtml(selectedCategoryVal)}">
+            ${LookSelect({
+              id: 'newElCategoryPicker',
+              value: selectedCategoryVal,
+              options: categoryOptions,
+              ariaLabel: 'Element category',
+              align: 'left',
+              dataAttrs: { 'data-hidden-input': 'newElCategory' },
+            })}
           </div>
           <div class="span-2">
             <label style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Description</label>
@@ -2157,10 +2171,16 @@ export class UILibraryModalController {
             <input type="text" id="aiTplName" placeholder="e.g. Magnetic Dock, Bento Grid, Liquid Glass Card" value="${escapeHtml(editing?.name || '')}" autocomplete="off">
           </div>
           <div>
-            <label for="aiTplTargetLibrary" style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Target Library Category</label>
-            <select id="aiTplTargetLibrary">
-              ${libNames.map((n) => `<option value="${escapeHtml(n)}" ${n === currentTarget ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}
-            </select>
+            <label for="aiTplTargetLibraryPicker" style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Target Library Category</label>
+            <input type="hidden" id="aiTplTargetLibrary" value="${escapeHtml(currentTarget)}">
+            ${LookSelect({
+              id: 'aiTplTargetLibraryPicker',
+              value: currentTarget,
+              options: libNames.map((n) => ({ value: n, label: n })),
+              ariaLabel: 'Target library category',
+              align: 'left',
+              dataAttrs: { 'data-hidden-input': 'aiTplTargetLibrary' },
+            })}
           </div>
           <div class="span-2">
             <label for="aiTplPrompt" style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Prompt / Component Code</label>
@@ -2213,6 +2233,9 @@ export class UILibraryModalController {
               const freshName = document.getElementById('aiTplName');
               const freshTarget = document.getElementById('aiTplTargetLibrary');
               if (freshTarget) freshTarget.value = targetLibrary;
+              const freshTrigger = document.getElementById('aiTplTargetLibraryPicker');
+              const freshValEl = freshTrigger?.querySelector('.st-look-select-value');
+              if (freshValEl) freshValEl.textContent = targetLibrary;
               freshName?.focus();
             } else {
               this.subpanelMode = null;
@@ -2244,10 +2267,16 @@ export class UILibraryModalController {
         </p>
         <div class="ui-lib-form-grid">
           <div class="span-2">
-            <label for="aiBulkTargetLibrary" style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Default Target Library</label>
-            <select id="aiBulkTargetLibrary">
-              ${libNames.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')}
-            </select>
+            <label for="aiBulkTargetLibraryPicker" style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Default Target Library</label>
+            <input type="hidden" id="aiBulkTargetLibrary" value="${escapeHtml(libNames[0] || '21st.dev')}">
+            ${LookSelect({
+              id: 'aiBulkTargetLibraryPicker',
+              value: libNames[0] || '21st.dev',
+              options: libNames.map((n) => ({ value: n, label: n })),
+              ariaLabel: 'Default target library',
+              align: 'left',
+              dataAttrs: { 'data-hidden-input': 'aiBulkTargetLibrary' },
+            })}
           </div>
           <div class="span-2">
             <label for="aiBulkPasteInput" style="display:block;font-size:11.5px;margin-bottom:4px;color:var(--md-text-muted)">Named Components (JSON or ## Headings + Code)</label>
@@ -2300,7 +2329,80 @@ export class UILibraryModalController {
       });
     });
 
+    this._bindSubpanelLookSelects(panel);
     this.studio._safeCreateIcons(panel);
+  }
+
+  _bindSubpanelLookSelects(panel) {
+    const closeAll = (restoreTrigger = null) => {
+      panel.querySelectorAll('[data-st-look-select]').forEach((wrap) => {
+        wrap.classList.remove('is-open');
+        const btn = wrap.querySelector('[data-st-look-select-trigger]');
+        const menu = wrap.querySelector('.st-look-select-menu');
+        btn?.setAttribute('aria-expanded', 'false');
+        if (menu) menu.hidden = true;
+      });
+      restoreTrigger?.focus?.();
+    };
+
+    panel.querySelectorAll('[data-st-look-select]').forEach((wrap) => {
+      const trigger = wrap.querySelector('[data-st-look-select-trigger]');
+      const menu = wrap.querySelector('.st-look-select-menu');
+      const hiddenId = trigger?.dataset?.hiddenInput;
+      if (!trigger || !menu) return;
+
+      trigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = !menu.hidden;
+        closeAll();
+        if (!isOpen) {
+          wrap.classList.add('is-open');
+          trigger.setAttribute('aria-expanded', 'true');
+          menu.hidden = false;
+        }
+      });
+
+      menu.querySelectorAll('[data-st-look-select-option]').forEach((optBtn) => {
+        optBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const val = optBtn.dataset.value ?? '';
+          const label = optBtn.querySelector('.st-look-select-opt-label')?.textContent || val;
+          if (hiddenId) {
+            const hiddenEl = panel.querySelector(`#${hiddenId}`);
+            if (hiddenEl) hiddenEl.value = val;
+          }
+          const valueEl = trigger.querySelector('.st-look-select-value');
+          if (valueEl) valueEl.textContent = label;
+          menu.querySelectorAll('[data-st-look-select-option]').forEach((o) => {
+            const sel = o === optBtn;
+            o.classList.toggle('is-selected', sel);
+            o.setAttribute('aria-selected', sel ? 'true' : 'false');
+            const existingCheck = o.querySelector('.st-look-select-check');
+            if (sel && !existingCheck) {
+              o.insertAdjacentHTML('beforeend', '<i data-lucide="check" class="st-look-select-check" aria-hidden="true"></i>');
+            } else if (!sel && existingCheck) {
+              existingCheck.remove();
+            }
+          });
+          this.studio._safeCreateIcons(menu);
+          closeAll(trigger);
+        });
+      });
+
+      wrap.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !menu.hidden) {
+          e.stopPropagation();
+          closeAll(trigger);
+        }
+      });
+    });
+
+    if (!panel.dataset.lookSelectOutsideBound) {
+      panel.dataset.lookSelectOutsideBound = '1';
+      panel.addEventListener('click', (e) => {
+        if (!e.target.closest('[data-st-look-select]')) closeAll();
+      });
+    }
   }
 
   _renderElementsGrid() {
@@ -2350,7 +2452,7 @@ export class UILibraryModalController {
 
     grid.innerHTML = filtered.map((el) => {
       const catLabel = UI_ELEMENT_CATEGORIES.find((c) => c.id === el.category)?.label || el.category;
-      const previewMarkup = `<div class="ui-lib-remote-stage ui-lib-el-preview-wrap" data-custom-live-el="${escapeHtml(el.id)}" style="--remote-accent:${escapeHtml(lib.swatches?.[2] || '#f59e0b')}">
+      const previewMarkup = `<div class="ui-lib-remote-stage ui-lib-el-preview-wrap" data-custom-live-el="${escapeHtml(el.id)}" style="--remote-accent:${escapeHtml(lib.swatches?.[2] || 'var(--md-primary)')}">
           <div class="ui-lib-remote-live-host" aria-hidden="true"></div>
           <div class="ui-lib-remote-placeholder ui-lib-skeleton-stage">
             <div class="ui-lib-skeleton-line w-40"></div>
@@ -2604,7 +2706,7 @@ export class UILibraryModalController {
     const isWatermelon = lib.id === 'watermelon-ui';
     const isPickSlot = this.pickerContext?.mode === 'pick-slot';
     const copyTitle = isHtmlLib ? 'Copy HTML' : isTsxLib ? 'Copy TSX' : 'Copy JSX';
-    const libAccent = lib.swatches?.[2] || '#10B981';
+    const libAccent = lib.swatches?.[2] || 'var(--md-primary)';
     const assembledIds = new Set(this.assembledBlocks.map((b) => b.id));
     const cardBtnVariant = WATERMELON_ONLY_MODE ? 'btn-outline' : 'btn-primary';
 
@@ -3157,7 +3259,7 @@ export class UILibraryModalController {
         description: item.description || '',
         libraryId: 'watermelon-ui',
         libraryName: 'Watermelon UI',
-        librarySwatch: '#10B981',
+        librarySwatch: 'var(--md-primary)',
         code: item.code || '',
       });
       this.studio.showToast(`Added "${item.name}" to Page Assembler (${this.assembledBlocks.length} section${this.assembledBlocks.length === 1 ? '' : 's'})`);
